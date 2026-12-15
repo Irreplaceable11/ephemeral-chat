@@ -1,0 +1,281 @@
+.conversation {
+  flex: 1;
+  min-height: 0;
+  container-type: size;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0 24px 24px;
+}
+.chat-heading,
+.chat-heading strong,
+.stream article small,
+.attachment b,
+.transfer-progress,
+.compose-row label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.chat-heading {
+  justify-content: space-between;
+  min-height: 72px;
+  border-bottom: 1px solid var(--line);
+}
+.chat-heading strong {
+  font-size: 1.0625rem;
+}
+.chat-heading svg,
+.stream small svg {
+  color: var(--accent);
+}
+.chat-heading button,
+.composer .new {
+  background: var(--tint);
+  color: var(--accent);
+  font-size: 0.875rem;
+}
+.stream {
+  /* Article offsets and saved reading positions share this scroll origin. */
+  position: relative;
+  overflow: auto;
+  overflow-anchor: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+  padding: 20px 4px;
+  overflow-wrap: anywhere;
+}
+.stream .divider,
+.stream article small {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  gap: 4px;
+}
+.stream .divider {
+  align-self: center;
+  text-align: center;
+  margin: 0;
+}
+.stream small svg {
+  width: 16px;
+  height: 16px;
+}
+.stream article {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: 16px;
+}
+.stream .mine {
+  align-items: flex-end;
+}
+.bubble {
+  background: var(--tint);
+  max-width: min(82%, 36rem);
+  padding: 10px 16px;
+  border-radius: 18px 18px 18px 6px;
+  line-height: 1.55;
+  transform-origin: left bottom;
+}
+.bubble[dir] {
+  white-space: pre-wrap;
+  unicode-bidi: isolate;
+}
+.mine .bubble {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: 18px 18px 6px 18px;
+  transform-origin: right bottom;
+}
+.attachment,
+.transfer {
+  font-size: 0.875rem;
+}
+.attachment b {
+  font-size: 1rem;
+}
+.attachment .actions {
+  gap: 4px;
+  margin-top: 6px;
+}
+.attachment .actions button {
+  min-height: 44px;
+  border: 0;
+  padding: 0 8px;
+  color: inherit;
+  background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.attachment .actions button:hover {
+  background: color-mix(in srgb, currentColor 20%, transparent);
+}
+.attachment button:focus-visible {
+  outline-color: currentColor;
+}
+.preview {
+  display: block;
+  max-width: 100%;
+  max-height: 40dvh;
+  height: auto;
+  margin: 0 auto 12px;
+  object-fit: contain;
+}
+.composer {
+  position: relative;
+  padding: 12px 12px 8px;
+  border-radius: 20px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+}
+.composer .new {
+  position: absolute;
+  inset-inline: 0;
+  margin: auto;
+  width: max-content;
+  bottom: calc(100% + 8px);
+  box-shadow: var(--shadow);
+}
+.transfer {
+  overflow: auto;
+  overflow-wrap: anywhere;
+  max-height: 30cqh;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 8px;
+  padding: 0 4px 8px;
+}
+.transfer progress {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+.compose-row {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 4px 8px;
+  align-items: end;
+}
+.compose-row label,
+.compose-row textarea {
+  grid-column: 1 / -1;
+  padding: 0 4px;
+}
+.compose-row label {
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.compose-row label span {
+  font-size: 0.8125rem;
+  font-weight: 400;
+}
+.compose-row textarea {
+  resize: none;
+  min-width: 0;
+  min-height: 44px;
+  max-height: min(25cqh, calc(7.5rem + 8px));
+  padding-block: 4px;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-size: max(1rem, 16px);
+  line-height: 1.5;
+  color: var(--text);
+  caret-color: var(--accent);
+}
+.compose-row textarea::placeholder,
+.compose-row .icon {
+  color: var(--muted);
+}
+.compose-row textarea:focus {
+  outline: none;
+}
+.compose-row .primary {
+  justify-self: end;
+  min-width: 96px;
+  min-height: 44px;
+  padding: 0 16px;
+}
+.compose-row .primary:disabled {
+  opacity: 1;
+  background: var(--tint);
+  color: var(--muted);
+}
+[data-theme="dark"] .conversation {
+  background: var(--bg);
+}
+[data-theme="dark"] .composer {
+  background: var(--surface);
+  border-radius: 16px;
+  box-shadow: var(--shadow);
+}
+[data-theme="dark"] article:not(.mine) .bubble {
+  background: #202a2e;
+  box-shadow: inset 0 1px #ffffff0b;
+}
+.conversation .composer:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .bubble {
+    animation: bubble-in 200ms ease-out;
+  }
+  @keyframes bubble-in {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.98);
+    }
+  }
+}
+@media (max-width: 767px), (max-height: 520px) {
+  .conversation {
+    padding: 0 12px 12px;
+  }
+  .chat-heading {
+    min-height: 60px;
+  }
+  .chat-heading strong {
+    font-size: 1rem;
+  }
+  .bubble {
+    max-width: 88%;
+    padding-inline: 12px;
+  }
+  .composer {
+    padding: 8px;
+  }
+}
+@media (max-width: 767px), (pointer: coarse) {
+  .compose-row label span {
+    display: none;
+  }
+}
+@container (height < 400px) {
+  .chat-heading,
+  .compose-row label,
+  .compose-row .primary span {
+    display: none;
+  }
+  .stream {
+    grid-row: 2;
+    padding-block: 8px;
+  }
+  .composer {
+    grid-row: 3;
+    padding: 4px;
+  }
+  .compose-row {
+    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    gap: 0;
+  }
+  .compose-row textarea {
+    grid-column: 3;
+    grid-row: 1;
+    padding-block: 10px;
+  }
+  .compose-row .primary {
+    min-width: 44px;
+    padding: 0;
+  }
+}

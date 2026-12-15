@@ -1,0 +1,35 @@
+{
+  "default": "zh",
+  "languages": {
+    "zh": {
+      "goal": "验收目标",
+      "current": "现在怎么跑",
+      "history": "变更历史",
+      "change_revision": "关联代码版本",
+      "previous_goal": "当时的验收目标",
+      "change_behavior": "这次变更后的行为",
+      "evidence": "验证依据",
+      "details": "修法与取舍",
+      "method": "方法",
+      "revision": "被测版本",
+      "ref": "依据",
+      "output": "运行输出摘录",
+      "observed": "已实测",
+      "failed": "验证失败",
+      "inferred": "代码推断",
+      "unverified": "未验证",
+      "reported": "转述 · 脚本未执行",
+      "behavior": "行为变化",
+      "scenario": "场景",
+      "before": "之前",
+      "after": "现在",
+      "evidence_status": "证据状态",
+      "unlinked": "未关联",
+      "assumptions": "假设与风险",
+      "risks": "未决风险",
+      "open": "未决",
+      "accepted": "已接受",
+      "needs_fix": "需修复"
+    }
+  }
+}

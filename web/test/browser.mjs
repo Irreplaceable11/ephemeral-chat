@@ -1,0 +1,316 @@
+import { chromium } from "playwright";
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+const origin = process.env.CHAT_ORIGIN ?? "http://localhost:5173";
+const executablePath = [
+  process.env.CHROME_PATH,
+  "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+].find((p) => p && existsSync(p));
+const browser = await chromium.launch({ executablePath });
+const a = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+const b = await browser.newPage({ viewport: { width: 320, height: 690 } });
+const button = (p, name) => p.getByRole("button", { name, exact: true });
+const click = (p, name) => button(p, name).click();
+const visible = (p, text) =>
+  p.getByText(text, { exact: true }).first().waitFor();
+const errors = [];
+const messageStatus = (page, text) =>
+  page.locator("article").filter({ hasText: text }).locator("small");
+async function holdReceipt(page) {
+  await page.workers()[0].evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (data instanceof Uint8Array && data[1] === 3) {
+        WebSocket.prototype.send = send;
+        self.releaseReceipt = () => send.call(this, data);
+        return;
+      }
+      send.call(this, data);
+    };
+  });
+}
+async function disconnect(page) {
+  await page.workers()[0].evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      WebSocket.prototype.send = send;
+      this.close();
+    };
+  });
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+}
+for (const p of [a, b]) {
+  p.setDefaultTimeout(8000);
+  p.on("pageerror", (e) => errors.push(e.name));
+  p.on("console", (e) => {
+    if (e.type() === "error" && e.text().includes("Content Security Policy"))
+      errors.push("CSP: " + e.text().split("https:")[0].slice(0, 120));
+  });
+}
+try {
+  await a.emulateMedia({ colorScheme: "light" });
+  await a.goto(origin);
+  const theme = (p) => p.getByRole("combobox", { name: "主题" });
+  const expectTheme = (p, value) =>
+    p.locator('html[data-theme="' + value + '"] .theme-picker').waitFor();
+  assert.equal(await theme(a).inputValue(), "system");
+  for (const [width, height] of [
+    [320, 568],
+    [390, 844],
+    [667, 320],
+    [768, 1024],
+    [1024, 768],
+    [1440, 900],
+  ]) {
+    await a.setViewportSize({ width, height });
+    for (const colorScheme of ["dark", "light"]) {
+      await a.emulateMedia({ colorScheme });
+      await expectTheme(a, colorScheme);
+      assert.ok(
+        await a.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
+      const bounds = await button(a, "创建临时聊天").boundingBox();
+      assert.ok(
+        bounds.y >= 0 && bounds.y + bounds.height <= height,
+        width + " " + colorScheme,
+      );
+    }
+  }
+  console.log(
+    "PASS both home themes fit six viewports with visible create button",
+  );
+  await a.setViewportSize({ width: 1280, height: 800 });
+  await a.locator(".bubbles").waitFor();
+  await a.emulateMedia({ colorScheme: "dark" });
+  await a.locator(".rings").waitFor();
+  assert.equal(await a.locator(".bubbles").isVisible(), false);
+  await theme(a).selectOption("light");
+  await expectTheme(a, "light");
+  await a.emulateMedia({ colorScheme: "light" });
+  await a.emulateMedia({ colorScheme: "dark" });
+  await expectTheme(a, "light");
+  await click(a, "创建临时聊天");
+  await a.locator("aside").waitFor();
+  await theme(a).selectOption("system");
+  await expectTheme(a, "dark");
+  await click(a, "显示链接");
+  await a.waitForFunction(() =>
+    document.querySelector("input[readonly]")?.value.includes("#secret="),
+  );
+  const url = await a.getByLabel("邀请链接").inputValue();
+  assert.match(url, /\/r\/[\w-]{43}#secret=[\w-]{43}$/);
+  assert.equal((await b.goto(url)).status(), 200);
+  await button(b, "加入聊天").waitFor();
+  await theme(b).selectOption("dark");
+  await expectTheme(b, "dark");
+  assert.equal(new URL(b.url()).hash, "");
+  // Hold A's encrypted READY (the second ratchet record after CONFIRM).
+  const worker = a.workers()[0];
+  await worker.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    let records = 0;
+    WebSocket.prototype.send = function (data) {
+      if (data instanceof Uint8Array && data[1] === 3 && ++records === 2) {
+        WebSocket.prototype.send = send;
+        self.releaseReady = () => send.call(this, data);
+        return;
+      }
+      send.call(this, data);
+    };
+  });
+  await click(b, "加入聊天");
+  await a.locator("textarea").waitFor();
+  assert.equal(await b.locator("textarea:visible").count(), 0);
+  await worker.evaluate(() => self.releaseReady());
+  await b.locator("textarea").waitFor();
+  for (const p of [a, b]) {
+    assert.equal(await button(p, "一致").count(), 0);
+    assert.equal(await p.getByText(/安全码|已核对/).count(), 0);
+  }
+  assert.equal((await a.request.get(url.split("#")[0])).status(), 410);
+  const gone = await browser.newPage();
+  assert.equal((await gone.goto(url)).status(), 410);
+  await visible(gone, "邀请已失效");
+  await gone.waitForURL(origin + "/");
+  await gone.close();
+  console.log("PASS invitation, 410, automatic entry and delayed peer READY");
+  for (const [sender, receiver, message] of [
+    [a, b, "测试 <b>hello</b>"],
+    [b, a, "收到 👋"],
+  ]) {
+    await sender.locator("textarea").fill(message);
+    await click(sender, "发送");
+    await visible(receiver, message);
+    await visible(sender, "已送达");
+  }
+  const draft = "主题切换保留草稿";
+  for (const p of [a, b]) {
+    const original = p.workers()[0];
+    const remaining = async () => {
+      const [, minutes, seconds] = (
+        await p.locator(".timer").innerText()
+      ).match(/(\d+):(\d+)/);
+      return Number(minutes) * 60 + Number(seconds);
+    };
+    const before = await remaining();
+    await p.locator("textarea").fill(draft);
+    for (const value of ["light", "dark", "light"]) {
+      await theme(p).selectOption(value);
+      await expectTheme(p, value);
+      assert.equal(await p.locator("textarea").inputValue(), draft);
+      assert.equal(p.workers()[0], original);
+      await visible(p, "收到 👋");
+      const after = await remaining();
+      assert.ok(after <= before && before - after < 10);
+    }
+    await p.locator("textarea").fill("");
+  }
+  await theme(b).selectOption("dark");
+  console.log(
+    "PASS system and manual themes preserve Worker, messages, countdown and draft",
+  );
+  await holdReceipt(b);
+  await a.locator("textarea").fill("延迟回执");
+  await click(a, "发送");
+  await visible(b, "延迟回执");
+  assert.equal(await messageStatus(a, "延迟回执").innerText(), "已发送");
+  await b.workers()[0].evaluate(() => self.releaseReceipt());
+  await messageStatus(a, "延迟回执").filter({ hasText: "已送达" }).waitFor();
+
+  await b.evaluate(() =>
+    dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true })),
+  );
+  await b.locator("textarea").waitFor({ state: "hidden" });
+  await a.locator("textarea").fill("后台消息");
+  await click(a, "发送");
+  await messageStatus(a, "后台消息").filter({ hasText: "已送达" }).waitFor();
+  assert.equal(await b.getByText("后台消息", { exact: true }).count(), 0);
+  await b.evaluate(() =>
+    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
+  );
+  await visible(b, "后台消息");
+  console.log(
+    "PASS sent before receipt, delivered while covered, plaintext only after resume",
+  );
+  for (const width of [320, 390, 768, 1024, 1440]) {
+    await b.setViewportSize({ width, height: 690 });
+    assert.equal(await b.locator("aside").isVisible(), width >= 1024);
+    await b.waitForTimeout(100);
+    assert.ok(
+      await b.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+  }
+  console.log("PASS text, receipts and viewport widths");
+  const chooser = a.waitForEvent("filechooser");
+  await click(a, "选择文件");
+  const bytes = Buffer.alloc(65537, 89);
+  await (
+    await chooser
+  ).setFiles({
+    name: "example.bin",
+    mimeType: "application/octet-stream",
+    buffer: bytes,
+  });
+  await click(a, "发送文件");
+  await click(b, "接收");
+  const download = b.waitForEvent("download");
+  await click(b, "下载");
+  const stream = await (await download).createReadStream();
+  const parts = [];
+  for await (const part of stream) parts.push(part);
+  assert.deepEqual(Buffer.concat(parts), bytes);
+  console.log("PASS three-chunk attachment verified byte-for-byte");
+  const image = await b.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 44;
+    canvas.height = 26;
+    canvas.getContext("2d").fillRect(0, 0, 12, 12);
+    return canvas.toDataURL().split(",")[1];
+  });
+  const selectImage = b.waitForEvent("filechooser");
+  await click(b, "选择图片");
+  await (
+    await selectImage
+  ).setFiles({
+    name: "photo.png",
+    mimeType: "image/png",
+    buffer: Buffer.from(image, "base64"),
+  });
+  await click(b, "发送图片");
+  await click(a, "接收");
+  await click(a, "预览");
+  await a.waitForFunction(
+    () => document.querySelector("canvas.preview")?.width === 44,
+  );
+  await a.keyboard.press("Escape");
+  console.log("PASS PNG re-encoding, transfer and preview");
+  await holdReceipt(b);
+  await a.locator("textarea").fill("断线前未确认");
+  await click(a, "发送");
+  await visible(b, "断线前未确认");
+  await messageStatus(a, "断线前未确认")
+    .filter({ hasText: "已发送" })
+    .waitFor();
+  for (const [i, p] of [a, b].entries()) {
+    await disconnect(p);
+    await Promise.all(
+      [a, b].map((page) =>
+        page.getByText("已恢复加密连接", { exact: true }).nth(i).waitFor(),
+      ),
+    );
+  }
+  assert.equal(await messageStatus(a, "断线前未确认").innerText(), "状态未知");
+  assert.equal(await messageStatus(a, "后台消息").innerText(), "已送达");
+  assert.equal(await b.getByText("断线前未确认", { exact: true }).count(), 1);
+  console.log("PASS missing receipt becomes unknown without resending");
+  await a.locator("textarea").fill("续连成功");
+  await click(a, "发送");
+  await visible(b, "续连成功");
+  console.log("PASS two automatic resumes and new encrypted text");
+  await click(a, "结束");
+  await click(a, "结束并销毁");
+  await visible(a, "本机已清理");
+  await visible(b, "会话已结束");
+  assert.equal(await b.locator("textarea").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("PASS destruction and CSP");
+  await a.goto(origin);
+  await click(a, "创建临时聊天");
+  await click(a, "显示链接");
+  await a.waitForFunction(() =>
+    document.querySelector("input[readonly]")?.value.includes("#secret="),
+  );
+  await b.goto(await a.getByLabel("邀请链接").inputValue());
+  await click(b, "加入聊天");
+  await Promise.all([a, b].map((p) => p.locator("textarea").waitFor()));
+  // Corrupt the next Noise handshake in this test only.
+  await a.workers()[0].evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (data instanceof Uint8Array && data[1] === 1) {
+        WebSocket.prototype.send = send;
+        data[data.length - 1] ^= 1;
+      }
+      send.call(this, data);
+    };
+  });
+  await disconnect(b);
+  await visible(b, "安全检查失败");
+  await visible(a, "会话已结束");
+  for (const p of [a, b]) assert.equal(await p.locator("textarea").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("PASS failed resume authentication closes both sessions");
+} catch (error) {
+  console.error(
+    errors,
+    await Promise.all([a, b].map((p) => p.locator("h1,h2").allTextContents())),
+  );
+  throw error;
+} finally {
+  await browser.close();
+}

@@ -1,0 +1,550 @@
+import type { Request, RoomEvent, Phase } from "../shared";
+import { init, Protocol } from "./protocol";
+import {
+  check,
+  decode,
+  encode,
+  fields,
+  parse,
+  proof,
+  random,
+  read,
+  record,
+  utf8,
+  verifier,
+} from "./wire.ts";
+import { Transfer } from "./transfer";
+
+type Reason = Extract<RoomEvent, { type: "ENDED" }>["reason"];
+type Control = Record<string, unknown>;
+const now = () => performance.now();
+const abort = new AbortController();
+let sessionId = "",
+  requestId = "",
+  epoch = 0,
+  roomId = "",
+  invite = "",
+  ticket = "",
+  token = "";
+let role: "A" | "B" = "A",
+  phase: Phase = "connecting";
+let secret: Uint8Array,
+  rs: Uint8Array | undefined,
+  pending: Uint8Array | undefined;
+let socket: WebSocket | undefined, protocol: Protocol | undefined;
+let ended = false,
+  hidden = false,
+  bound = false;
+let expiresAt = 0,
+  deadline = Infinity,
+  stageEnd = Infinity,
+  retries = 0,
+  busyEnd = 0;
+let retryAt = Infinity,
+  connectEnd = Infinity,
+  lastSeen = 0,
+  started = 0,
+  probe = "",
+  probeEnd = Infinity,
+  checking = "";
+let buffer: RoomEvent[] = [];
+const receipts = new Set<string>();
+const transfer = new Transfer(
+  send,
+  emit,
+  () =>
+    !ended &&
+    !hidden &&
+    !checking &&
+    phase === "active" &&
+    now() < deadline &&
+    !!socket &&
+    socket.bufferedAmount < 262144 &&
+    now() >= nextBlock,
+);
+let nextBlock = 0;
+
+function post(event: RoomEvent, id = requestId) {
+  self.postMessage({ ...event, sessionId, requestId: id, epoch });
+}
+function emit(event: RoomEvent) {
+  if (ended) return;
+  if (
+    (hidden || checking) &&
+    [
+      "TEXT",
+      "RECEIVED",
+      "OFFER",
+      "ATTACHMENT",
+      "INVITE",
+      "PROGRESS",
+      "CANCELLED",
+    ].includes(event.type)
+  ) {
+    if (buffer.length >= 2048) return end("protocol");
+    buffer.push(event);
+  } else post(event);
+}
+function unlock() {
+  if (hidden || ended) return;
+  if (checking) post({ type: "REVALIDATED" }, checking);
+  checking = "";
+  for (const e of buffer) post(e);
+  buffer = [];
+}
+function status(value: Phase, until = Infinity) {
+  phase = value;
+  stageEnd = until;
+  emit({
+    type: "STATUS",
+    phase,
+    remainingMs: Number.isFinite(deadline) ? Math.max(0, deadline - now()) : 0,
+    graceMs: Number.isFinite(until)
+      ? Math.max(0, Math.min(until, deadline) - now())
+      : undefined,
+  });
+}
+function reset() {
+  transfer.clear();
+  protocol?.free();
+  protocol = undefined;
+  pending?.fill(0);
+  pending = undefined;
+  receipts.clear();
+  buffer = buffer.filter(
+    (e) =>
+      e.type === "TEXT" || e.type === "RECEIVED" || e.type === "ATTACHMENT",
+  );
+}
+function detach() {
+  const old = socket;
+  socket = undefined;
+  bound = false;
+  probe = "";
+  connectEnd = probeEnd = Infinity;
+  old?.close();
+}
+function end(reason: Reason) {
+  if (ended) return;
+  ended = true;
+  abort.abort();
+  clearInterval(timer);
+  if (bound && socket?.readyState === 1) {
+    try {
+      socket.send('{"type":"DESTROY"}');
+    } catch {
+      /* best effort */
+    }
+  }
+  detach();
+  reset();
+  secret?.fill(0);
+  rs?.fill(0);
+  token = invite = ticket = "";
+  buffer = [];
+  post({ type: "ENDED", reason });
+}
+function alive() {
+  if (!ended && now() >= deadline) end("ttl");
+  // A browser may deliver a queued socket event before the next timer tick.
+  if (!ended && now() >= stageEnd && phase === "handshake") end("protocol");
+  return !ended;
+}
+function retry(minimum = 0) {
+  detach();
+  reset();
+  if (!alive()) return;
+  if (!token) return end("disconnect");
+  const base = retries === 0 ? 0 : Math.min(8000, 500 * 2 ** (retries - 1));
+  retries++;
+  retryAt = now() + Math.max(minimum, base * (0.8 + random(1)[0] / 1275));
+  status("offline");
+}
+function write(frame: Uint8Array) {
+  if (!alive()) return false;
+  check(
+    socket?.readyState === 1 &&
+      bound &&
+      frame.length <= 49152 &&
+      socket.bufferedAmount < 524288,
+  );
+  socket.send(frame.slice());
+  return true;
+}
+function send(data: Uint8Array) {
+  if (!alive()) return false;
+  check(protocol && phase === "active");
+  // Limit file traffic before sealing. Text and receipts bypass the file budget.
+  if (data[0] === 13) nextBlock = now() + 12;
+  try {
+    return write(protocol.seal(data));
+  } catch {
+    retry();
+    return false;
+  }
+}
+function incoming(frame: Uint8Array) {
+  check(protocol && bound && frame.length <= 49152);
+  const result = protocol.receive(frame);
+  for (const out of result.frames) write(out);
+  if (result.rs) {
+    check(phase === "handshake" && !pending);
+    pending = result.rs;
+    write(protocol.ready());
+  }
+  if (result.ready) {
+    check(phase === "handshake" && pending);
+    // Commit only after authenticated READY. Never fall back to the link once paired.
+    rs?.fill(0);
+    rs = pending;
+    pending = undefined;
+    secret.fill(0);
+    status("active");
+  }
+  const data = result.message;
+  if (!data) return;
+  check(phase === "active");
+  if (data[0] === 3 || data[0] === 4) {
+    const obj = read(data);
+    const id = obj.id as string;
+    decode(id, 16);
+    if (data[0] === 3) {
+      fields(obj, "id text");
+      check(
+        typeof obj.text === "string" &&
+          obj.text.trim() &&
+          utf8.encode(obj.text).length <= 8192,
+      );
+      emit({ type: "TEXT", id, text: obj.text, mine: false });
+      // Acknowledge verified delivery even when the UI must remain covered.
+      send(record(4, { id }));
+    } else {
+      fields(obj, "id");
+      check(receipts.delete(id));
+      emit({ type: "RECEIVED", id });
+    }
+  } else transfer.receive(data);
+}
+function sync(c: Control, rtt: number) {
+  check(
+    typeof c.serverNow === "number" &&
+      typeof c.expiresAt === "number" &&
+      c.expiresAt > c.serverNow &&
+      c.expiresAt - c.serverNow <= 1800000,
+  );
+  const next = now() + c.expiresAt - c.serverNow - Math.max(1, rtt);
+  if (expiresAt) check(c.expiresAt === expiresAt);
+  expiresAt = c.expiresAt;
+  deadline = Math.min(deadline, next);
+  check(alive());
+}
+function control(raw: string) {
+  check(utf8.encode(raw).length <= 4096);
+  const c = parse(raw);
+  if (c.type === "ERROR") {
+    fields(c, "type code retryAfterMs");
+    if (c.code === "GONE") return end("gone");
+    if (c.code === "LIMIT" && token)
+      return retry(Number(c.retryAfterMs ?? 5000));
+    if (c.code === "BUSY") {
+      if (token) return retry();
+      check(role === "B");
+      detach();
+      busyEnd ||= now() + 60000;
+      status("busy", busyEnd);
+      retryAt = now() + 5000;
+      unlock();
+      return;
+    }
+    return end(c.code === "LIMIT" ? "disconnect" : "protocol");
+  }
+  if (c.type === "ENDED") {
+    fields(c, "type reason");
+    check(
+      ["manual", "ttl", "disconnect", "protocol"].includes(String(c.reason)),
+    );
+    return end(c.reason as Reason);
+  }
+  if (c.type === "PING") {
+    fields(c, "type probeId");
+    decode(c.probeId, 16);
+    socket!.send(JSON.stringify({ type: "PONG", probeId: c.probeId }));
+    return;
+  }
+  fields(
+    c,
+    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken",
+  );
+  decode(c.roomId, 16);
+  check(!roomId || c.roomId === roomId);
+  check(
+    typeof c.epoch === "number" &&
+      c.state === (c.epoch ? "ACTIVE" : "WAITING") &&
+      typeof c.peerOnline === "boolean",
+  );
+  if (c.type === "PONG") {
+    if (!probe || probe !== c.probeId) return;
+    check(
+      bound &&
+        epoch === c.epoch &&
+        c.peerOnline === (epoch > 0 && phase !== "offline"),
+    );
+    sync(c, now() - (probeEnd - 3000));
+    probe = "";
+    probeEnd = Infinity;
+    unlock();
+    return;
+  }
+  if (c.type === "PEER_OFFLINE") {
+    check(
+      bound &&
+        c.epoch === epoch &&
+        !c.peerOnline &&
+        typeof c.graceEndsAt === "number",
+    );
+    sync(c, 1);
+    reset();
+    status("offline", now() + c.graceEndsAt - Number(c.serverNow));
+    return;
+  }
+  check(c.role === role);
+  if (c.type === "PAIRED") {
+    check(
+      c.epoch > epoch &&
+        c.peerOnline &&
+        (bound || (!token && role === "B" && c.epoch === 1)),
+    );
+    if (!epoch) {
+      deadline = Infinity;
+      expiresAt = 0;
+    }
+  } else if (c.type === "BOUND")
+    check(!bound && !token && role === "A" && c.epoch === 0);
+  else check(c.type === "RESUMED" && !bound && token && c.epoch >= epoch);
+  roomId = c.roomId as string;
+  sync(c, bound ? 1 : now() - started);
+  if (!bound) {
+    decode(c.resumeToken);
+    token = c.resumeToken as string;
+    ticket = "";
+    bound = true;
+    connectEnd = Infinity;
+    retries = 0;
+  }
+  if (c.type === "PAIRED") {
+    reset();
+    invite = "";
+    epoch = c.epoch;
+    status("handshake", now() + 10000);
+    protocol = new Protocol(
+      role,
+      decode(roomId, 16),
+      epoch,
+      expiresAt,
+      rs ?? secret,
+    );
+    for (const frame of protocol.start()) write(frame);
+  } else if (!c.epoch) {
+    status("waiting");
+    emit({
+      type: "INVITE",
+      url: location.origin + "/r/" + invite + "#secret=" + encode(secret),
+    });
+  } else {
+    status(
+      "offline",
+      typeof c.graceEndsAt === "number"
+        ? now() + c.graceEndsAt - Number(c.serverNow)
+        : Infinity,
+    );
+  }
+  if (!probe) unlock();
+}
+function connect() {
+  if (!alive() || socket) return;
+  retryAt = Infinity;
+  started = lastSeen = now();
+  connectEnd = started + 5000;
+  const url = new URL("/v1/ws", location.origin);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = (socket = new WebSocket(url));
+  ws.binaryType = "arraybuffer";
+  ws.onopen = () => {
+    if (ws !== socket || !alive()) return;
+    ws.send(
+      JSON.stringify(
+        token
+          ? { type: "RESUME", roomId, resumeToken: token }
+          : role === "A"
+            ? { type: "BIND", creatorTicket: ticket }
+            : { type: "JOIN", invite, joinProof: encode(proof(secret)) },
+      ),
+    );
+  };
+  ws.onclose = () => {
+    if (ws === socket) retry();
+  };
+  ws.onmessage = (e) => {
+    if (ws !== socket || !alive()) return;
+    if (now() >= connectEnd || now() >= probeEnd) return retry();
+    lastSeen = now();
+    try {
+      if (typeof e.data === "string") control(e.data);
+      else incoming(new Uint8Array(e.data));
+    } catch {
+      end("protocol");
+    }
+  };
+}
+async function begin(cmd: Request) {
+  status("connecting");
+  try {
+    check(
+      isSecureContext &&
+        typeof WebAssembly === "object" &&
+        typeof crypto.getRandomValues === "function",
+    );
+    await init();
+  } catch {
+    return end("unsupported");
+  }
+  try {
+    if (ended) return;
+    if (cmd.type === "JOIN") {
+      role = "B";
+      decode(cmd.invite);
+      invite = cmd.invite;
+      secret = decode(cmd.secret);
+    } else {
+      secret = random(32);
+      started = now();
+      const response = await fetch("/v1/rooms", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ joinVerifier: verifier(secret) }),
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(10000)]),
+        cache: "no-store",
+        credentials: "omit",
+      });
+      if (!response.ok) return end("disconnect");
+      const c = parse(await response.text());
+      if (ended) return;
+      fields(c, "roomId invite creatorTicket serverNow expiresAt");
+      decode(c.roomId, 16);
+      decode(c.invite);
+      decode(c.creatorTicket);
+      roomId = c.roomId as string;
+      invite = c.invite as string;
+      ticket = c.creatorTicket as string;
+      sync(c, now() - started);
+    }
+    connect();
+  } catch {
+    end(secret ? "disconnect" : cmd.type === "JOIN" ? "gone" : "unsupported");
+  }
+}
+function probeSession() {
+  if (hidden || probe || !alive()) return;
+  if (bound && socket?.readyState === 1) {
+    probe = encode(random(16));
+    probeEnd = now() + 3000;
+    socket.send(JSON.stringify({ type: "PING", probeId: probe }));
+  } else if (!socket && token) connect();
+  else if (phase === "busy" || phase === "retry") unlock();
+}
+function command(cmd: Request) {
+  if (
+    !alive() ||
+    !cmd ||
+    typeof cmd.sessionId !== "string" ||
+    !cmd.sessionId ||
+    typeof cmd.requestId !== "string" ||
+    !Number.isSafeInteger(Number(cmd.requestId))
+  )
+    return;
+  if (!sessionId) {
+    if (cmd.type !== "CREATE" && cmd.type !== "JOIN") return;
+    sessionId = cmd.sessionId;
+    requestId = cmd.requestId;
+    void begin(cmd);
+    return;
+  }
+  if (cmd.sessionId !== sessionId || Number(cmd.requestId) <= Number(requestId))
+    return;
+  requestId = cmd.requestId;
+  if (cmd.type === "DESTROY") return end("local");
+  if (cmd.type === "VISIBILITY") {
+    hidden = cmd.hidden;
+    if (hidden) {
+      checking = "";
+      probe = "";
+      probeEnd = Infinity;
+    } else checking = requestId;
+    return;
+  }
+  if (cmd.type === "CHECK_SESSION") {
+    checking = requestId;
+    emit({ type: "CHECKING" });
+    return probeSession();
+  }
+  if (cmd.type === "NETWORK_HINT") {
+    // Offline is advisory. The visible/online path independently probes the link.
+    return;
+  }
+  if (cmd.type === "JOIN" && phase === "retry") {
+    busyEnd = 0;
+    status("connecting");
+    connect();
+    return;
+  }
+  if (hidden || checking || epoch !== cmd.epoch) return;
+  if (phase !== "active") return;
+  if (cmd.type === "SEND_TEXT") {
+    if (
+      typeof cmd.text !== "string" ||
+      !cmd.text.trim() ||
+      utf8.encode(cmd.text).length > 8192 ||
+      receipts.size >= 500
+    )
+      return emit({ type: "ERROR", message: "消息过长或有太多未确认消息" });
+    const id = encode(random(16));
+    receipts.add(id);
+    emit({ type: "TEXT", id, text: cmd.text, mine: true });
+    if (send(record(3, { id, text: cmd.text }))) emit({ type: "SENT", id });
+  } else if (cmd.type === "OFFER_FILE" && cmd.file instanceof File)
+    transfer.offer(cmd.file, cmd.kind);
+  else if (cmd.type === "DECIDE_FILE")
+    transfer.decide(cmd.id, cmd.accept === true);
+  else if (cmd.type === "CANCEL_FILE") transfer.cancel(cmd.id);
+}
+self.onmessage = (e: MessageEvent<Request>) => {
+  try {
+    command(e.data);
+  } catch {
+    end("protocol");
+  }
+};
+function tick() {
+  if (!alive()) return;
+  const t = now();
+  if (t >= probeEnd || t >= connectEnd || (bound && t - lastSeen >= 12000))
+    return retry();
+  if (t >= stageEnd) {
+    if (phase === "busy") {
+      retryAt = Infinity;
+      status("retry");
+      unlock();
+      return;
+    }
+    return end(phase === "offline" ? "disconnect" : "protocol");
+  }
+  if (t >= retryAt && !hidden) connect();
+  if (phase === "active") transfer.tick();
+}
+const timer = setInterval(() => {
+  try {
+    tick();
+  } catch {
+    end("protocol");
+  }
+}, 20);

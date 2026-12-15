@@ -1,0 +1,82 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>片语 · 暗夜密语</title><link rel="stylesheet" href="chat.css">
+<style>
+.night{color-scheme:dark;--ground:#0d1113;--paper:#151b1e;--line:#2b3639;--ink:#f1f7f7;--muted:#a5b6b9;--accent:#73f5cf;--soft:#1c3332;--on:#0a2722;--red:#ff9499;--logo:#297966;--radius:24px}.night header{border-bottom:1px solid var(--line)}.night .help{background:none;color:var(--ink)}.night footer{border-top:1px solid var(--line);justify-content:space-between}.signal{width:min(86%,1264px);display:grid;grid-template-columns:42% 58%;align-items:center;margin:auto;padding:56px 0}.signal h1{font-size:clamp(48px,5.7vw,88px);letter-spacing:-.055em;line-height:1.22;margin:28px 0}.signal h1 span{color:var(--accent)}.signal p{font-size:18px;line-height:1.9;margin-bottom:36px}.signal .facts{justify-content:start;font-size:14px;gap:16px;margin-top:36px}.signal .create{border-radius:12px;justify-content:space-between;min-width:min(100%,268px);padding-inline:28px}.eyebrow{display:flex;align-items:center;gap:12px;font:600 12px/1.6 Consolas,monospace;letter-spacing:.18em;color:var(--accent)}.eyebrow:before{content:'';width:32px;border-top:2px solid}.rings{width:100%;display:block}.night .conversation{background:var(--ground);border:none}.night .composer{background:var(--paper)}.night .mine .bubble{background:var(--accent);color:var(--on)}.night .invite{border:1px solid var(--line);background:var(--paper);padding:40px;max-width:504px;border-radius:var(--radius)}.night .link{background:var(--ground)}.night .code{border-radius:12px}.night .help:hover{color:var(--accent)}
+@media(max-width:900px){.signal{width:92%;grid-template-columns:46% 54%}.signal .facts{gap:12px;font-size:13px}}
+@media(max-width:767px){.signal{display:flex;flex-direction:column-reverse;padding:20px 0 36px;text-align:center;width:100%}.rings{width:min(96%,416px,52vh)}.signal h1{font-size:clamp(28px,8.5vw,48px);margin:12px 0}.signal h1 br{display:none}.signal p{font-size:16px;margin:16px 0 24px}.eyebrow{display:none}.signal .facts{justify-content:center;margin-top:24px}.signal .create{min-width:min(100%,256px)}.night footer{justify-content:center}.night .invite{padding:24px 12px;width:100%;margin-block:16px}.night .conversation{padding-inline:4px}}
+.night{--pulse:2.2s;--snap:220ms;--settle:280ms;--ease:cubic-bezier(.23,1,.32,1);--ground:#0c1012;--paper:#171e21;--soft:#203634;--line:#303a3e;--accent:#80efd0;--control:14px;--muted:#afbec1}
+.night .home{background:radial-gradient(ellipse 36% 43% at 68% 49%,#15312e88,transparent)}
+.night .rings{background:radial-gradient(closest-side,#48dfb818,transparent)}.night .signal h1{font-weight:700;margin-block:24px 20px}.signal p{line-height:1.7;color:#b8c9ca}
+.night .create{box-shadow:inset 0 1px #ffffff85,0 8px 28px -12px #55e8bc55;min-height:56px}.night .invite,.night .composer,body.night dialog{box-shadow:inset 0 1px #ffffff09,0 12px 40px -16px #0009}
+.night .conversation{border-radius:0}.night .sub strong .od-icon{color:var(--accent)}.night .status:not(.danger){background:var(--soft)}.night .peer .bubble{background:#202a2e;box-shadow:inset 0 1px #ffffff0b}
+@media(max-width:767px){.night .home{background:none}.night .signal h1{margin:12px 0}.night .signal section{padding:0 12px}.night .invite{padding:28px 16px 16px}}
+.packet,.echo{opacity:0}
+.invite .stamp,.status:not(.danger){position:relative}
+@media(prefers-reduced-motion:no-preference){
+ .packet{animation:transmit var(--pulse) ease-in-out 2}
+ .echo{transform-origin:360px 280px;animation:receive var(--pulse) ease-out 2}
+ .invite .stamp::before,.invite .stamp::after,.status:not(.danger)::before{
+  content:'';position:absolute;pointer-events:none;border:1px solid currentColor;border-radius:inherit;opacity:0;
+  animation:beacon var(--pulse) ease-out infinite
+ }
+ .invite .stamp::before,.invite .stamp::after{width:100%;height:100%;top:0;left:0}
+ .invite .stamp::after{animation-delay:calc(var(--pulse) / 3)}
+ .status:not(.danger)::before{width:100%;height:80%;left:0;top:10%;animation:linked var(--settle) ease-out}
+ .status .od-icon{animation:secure var(--settle) var(--ease)}
+ .status.danger{animation:offline var(--snap) ease-out}
+ @keyframes transmit{0%,12%{opacity:0;transform:translateX(0)}20%,48%{opacity:1}58%,100%{opacity:0;transform:translateX(var(--travel))}}
+ @keyframes receive{0%,46%{opacity:0;transform:scale(.92)}54%{opacity:.95}78%,100%{opacity:0;transform:scale(1.85)}}
+ @keyframes beacon{0%{opacity:.65;transform:scale(.92)}68%,100%{opacity:0;transform:scale(1.48)}}
+ @keyframes linked{from{opacity:.8;transform:scale(.84)}to{opacity:0;transform:scale(1.12)}}
+  @keyframes secure{from{opacity:0;transform:scale(.9)}65%{transform:scale(1.05)}to{opacity:1;transform:scale(1)}}
+ @keyframes offline{from{opacity:.4;transform:translateY(-4px)}}
+ #log .mine .bubble{transform-origin:right bottom;animation:dispatchBubble var(--snap) var(--ease) backwards}
+  #log .peer .bubble{transform-origin:left bottom;animation:arriveBubble var(--snap) var(--ease) 40ms backwards}
+  #log>div>small{animation:receipt 150ms var(--ease) 96ms backwards}
+  #log .mine small .od-icon{animation:receipt 150ms var(--ease) 120ms backwards}
+ .composer [data-act=send]{overflow:hidden}
+  @keyframes dispatchBubble{from{opacity:0;transform:translateY(10px) scale(.96)}78%{opacity:1;transform:translateY(-1px)}to{transform:none}}
+ @keyframes arriveBubble{from{opacity:0;transform:translateY(8px) scale(.96)}}
+ @keyframes receipt{from{opacity:0;transform:translateY(4px)}}
+ @keyframes launch{0%,100%{transform:none;opacity:1}42%{transform:translate(12px,-12px) rotate(-30deg);opacity:0}43%{transform:translate(-8px,8px);opacity:0}}
+ .composer .launch{animation:launch var(--snap) var(--ease)}
+}
+</style></head><body class="night"><template id="landing"><main class="signal"><section><div class="eyebrow">PIANYU / PRIVATE CHAT</div><h1>两个人，<br>聊一会儿<span>。</span></h1><p>一个链接，只连接你和对方。<br>会话结束后，本页不留记录。</p>START_BUTTON FEATURES</section>
+<svg class="rings" aria-hidden="true" viewBox="0 0 720 560" fill="none"><defs>
+<linearGradient id="sea" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#bffff1"/><stop offset=".46" stop-color="#56efc9"/><stop offset="1" stop-color="#155950"/></linearGradient>
+<linearGradient id="ice" x1="1" y1="1" x2="0" y2="0"><stop stop-color="#d7fffe"/><stop offset=".55" stop-color="#83baba"/><stop offset="1" stop-color="#294c55"/></linearGradient>
+<pattern id="dots" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="12" cy="12" r="1" fill="#435559"/></pattern>
+<radialGradient id="fade"><stop stop-color="white"/><stop offset="1" stop-color="white" stop-opacity="0"/></radialGradient><mask id="mask"><rect width="720" height="560" fill="url(#fade)"/></mask></defs>
+<rect width="720" height="560" fill="url(#dots)" mask="url(#mask)"/>
+<g stroke="#3b595a" stroke-dasharray="3 8"><circle cx="360" cy="280" r="258"/><path d="M20 280H700M360 0V560"/></g>
+<g transform="rotate(-23 360 280)"><g id="paths"></g><path d="M218 280H502" stroke="#9ce5d5" stroke-dasharray="3 6"/><g fill="#72f4d0" stroke="#173b34" stroke-width="8"><circle cx="218" cy="280" r="12"/><circle cx="502" cy="280" r="12" fill="#ecffff"/></g><g transform="rotate(23 360 280)"><circle cx="360" cy="280" r="36" fill="#101c1e" stroke="#77dac5"/><path d="M347 277h26v20h-26zM352 277v-6a8 8 0 0 1 16 0v6m-8 8v4" stroke="#73f5cf" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></g></g>
+<g transform="rotate(-23 360 280)">
+ <g class="packet" style="--travel:106px" fill="var(--accent)"><circle cx="218" cy="280" r="12" opacity=".2"/><circle cx="218" cy="280" r="5"/></g>
+ <g class="packet" style="--travel:-106px" fill="var(--ink)"><circle cx="502" cy="280" r="12" opacity=".2"/><circle cx="502" cy="280" r="5"/></g>
+</g>
+<circle class="echo" cx="360" cy="280" r="36" stroke="var(--accent)" stroke-width="2"/>
+<g fill="#73f5cf"><circle cx="360" cy="22" r="4"/><circle cx="360" cy="538" r="4"/></g></svg></main></template>
+<script>
+const paths=document.querySelector('template').content.querySelector('#paths');
+for(let i=0;i<48;i++){
+ const t=i/47;
+ for(const dir of [-1,1]){
+ const ring=document.createElementNS('http://www.w3.org/2000/svg','ellipse');
+ const cx=360+dir*(142+18*Math.sin(t*Math.PI*2));
+ ring.setAttribute('cx',cx);ring.setAttribute('cy',280);ring.setAttribute('rx',102+t*84);ring.setAttribute('ry',188-t*64);
+ ring.setAttribute('transform',`rotate(${dir*(t*86-36)} ${cx} 280)`);
+ ring.setAttribute('stroke',dir<0?'url(#sea)':'url(#ice)');ring.setAttribute('stroke-width','1.25');ring.setAttribute('opacity',.48+.45*t);paths.append(ring)
+ }}
+// Only a newly rendered outgoing bubble triggers the send icon, including attachments.
+document.addEventListener('animationstart',event=>{
+ if(event.animationName!=='dispatchBubble')return;
+ const plane=document.querySelector('.composer [data-act=send] .od-icon');
+ if(!plane)return;
+ if(plane.classList.contains('launch')){
+  for(const motion of plane.getAnimations())if(motion.animationName==='launch')motion.currentTime=0;
+  return;
+ }
+ const reset=()=>plane.classList.remove('launch');
+ plane.onanimationend=plane.onanimationcancel=reset;
+ plane.classList.add('launch');
+});
+</script><script src="chat.js"></script></body></html>

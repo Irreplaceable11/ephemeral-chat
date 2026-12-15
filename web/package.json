@@ -1,0 +1,30 @@
+{
+  "name": "ephemeral-chat",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "vue-tsc --noEmit",
+    "build": "npm run typecheck && vite build && node integrity.mjs",
+    "test": "node --experimental-strip-types --test test/*.test.mjs",
+    "e2e": "node test/browser.mjs"
+  },
+  "dependencies": {
+    "@noble/hashes": "2.5.0",
+    "lucide-vue-next": "1.0.0",
+    "qrcode": "1.5.4",
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.5",
+    "@types/qrcode": "1.5.6",
+    "@vitejs/plugin-vue": "6.1.1",
+    "playwright": "1.66.0",
+    "prettier": "3.10.3",
+    "typescript": "5.9.3",
+    "vite": "8.4.3",
+    "vue-tsc": "3.4.1"
+  }
+}
