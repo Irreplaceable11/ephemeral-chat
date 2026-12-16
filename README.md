@@ -1,19 +1,23 @@
-# 片语 · 双人临时聊天
+# 片语 (Pianyu) · Ephemeral chat for two
 
-依据 [v2.2 开发规范](docs/临时聊天设计与开发-v2.2.md) 实现的本地联调版。一个 Vue 3 网页同时支持窄屏与宽屏。Rust 中转只保留进程内的房间状态。邀请等待和入房后的会话各限 30 分钟。刷新无法恢复密钥。请仅用测试内容，当前版本尚未完成独立安全评审。
+[简体中文](README.zh-CN.md) · English
 
-## 本机试用
+Pianyu lets two people exchange end-to-end encrypted messages, images, and files in a browser without creating accounts. The Vue 3 client runs the Rust/WASM encryption code in a Web Worker. The Rust relay keeps room state in process memory. Restarting the relay ends all existing rooms.
 
-使用 Node.js 24、npm、Rust 及 Cargo。在仓库根目录打开两个终端，以下为 Bash 命令。已包含浏览器 WASM 产物，修改密码模块后按 [协议构建说明](crypto/README.md) 重新编译。
+> **For testing only.** The protocol has not undergone an independent security review. Anyone with the complete invitation can join first. The app cannot verify who joined. Share the link or QR code privately and use test data.
 
-第一个终端启动中转。
+## Try it locally
+
+You need Node.js 24, npm, Rust, and Cargo. The repository includes the browser WASM build. If you change the cryptography module, follow the [rebuild instructions](crypto/README.md) (in Chinese). Open two terminals at the repository root.
+
+**Terminal 1** starts the relay.
 
 ```bash
 cd server
 cargo run --locked
 ```
 
-第二个终端安装锁定的依赖并启动本地预览。
+**Terminal 2** installs dependencies, builds the client, and starts the preview server.
 
 ```bash
 cd web
@@ -22,35 +26,64 @@ npm run build
 npm run preview
 ```
 
-打开 [本地预览](http://localhost:5173)，创建聊天，复制完整邀请到同机另一个浏览器窗口。点击「加入聊天」后自动建立加密连接。点击结束并确认即可清理。本机地址只适合同机测试。开发时可用 `npm run dev` 代替预览，两者共用端口。配置修改后重启预览。
+1. Open [http://localhost:5173](http://localhost:5173). Select **创建临时聊天** (Create chat), then **复制链接** (Copy link).
+2. Paste the complete link into a second browser window on the same computer. Select **加入聊天** (Join chat). Once the handshake completes, send a message and look for **已送达** (Delivered) in the sender’s window.
+3. Select **结束** (End), then **结束并销毁** (End and clear). Both pages clear the session. Copies saved elsewhere remain available.
 
-本版调整了 v2.2 第 02、05 节及相关验收条件。持有完整链接即可加入，不再要求人工核对身份。请只私发给目标对象。双方仍需自动完成加密 CONFIRM 和 READY，之后清除邀请密钥并使用续连密钥。续连认证失败时结束会话，需另建房间。
+For development, run `npm run dev` in `web/` instead of building and starting the preview. Both modes use port 5173. The default invitation points to `localhost`, so scanning the QR code on a phone would direct the phone to itself. To test across devices, use an HTTPS site that both devices can reach.
 
-## 外观
+## Invitations and reconnection
 
-顶栏的主题菜单提供「跟随系统」「浅色」「深色」。新打开的页面默认跟随系统，手动选择仅在当前页面有效。切换主题不会重新创建 Worker，也不会清空草稿或重置会话计时。浅色采用原型 A 的双气泡，深色采用原型 C 的双环。宽度达到 1024 CSS 像素时显示原型 B 的左侧会话详情栏，窄屏可点顶栏信息按钮查看详情。二维码按需显示。
+| Stage | What happens |
+| --- | --- |
+| Waiting for a guest | The invitation lasts up to 30 minutes from room creation. If the host disconnects, they have up to 180 seconds to reconnect. The guest cannot join while the host is offline. |
+| Pairing | The relay invalidates the invitation and starts a fresh 30-minute timer. Messaging becomes available once both clients complete the encrypted handshake. |
+| Disconnected during chat | Leave the original page open for automatic reconnection. The relay allows up to 120 seconds from the time it detects the disconnect. Neither grace period extends the current deadline. |
+| Refreshing or closing the page | The browser cannot recover the session keys. After pairing, you will need a new invitation. |
 
-## 消息状态
+The `#secret=…` fragment contains the invitation key. The [client entry point](web/src/main.ts) reads it and immediately removes it from the address bar. Copying the guest’s address bar at that point gives you an incomplete link. The [v2.2 design](docs/临时聊天设计与开发-v2.2.md) describes a manual check. The current clients exchange `CONFIRM` and `READY` automatically and use a separate secret for reconnection.
 
-文字在本地加密提交时显示「正在发送」，浏览器 WebSocket 接受后显示「已发送」。对方 Worker 解密并校验消息、将它放入显示队列后立即发加密回执。收到回执才显示「已送达」，无需对方打开页面。页面隐藏时仍遮挡内容，后台若被冻结，回执可能延迟。断线时未收到回执的文字标为「状态未知」，重连后不自动重发。附件在对方完成整文件验证并返回完成回执后才显示「已送达」。这些状态均不表示对方已阅读或保存。
+## Messages and attachments
 
-## 验证
+- **Text** is limited to 8 KiB per message, measured in UTF-8 bytes. Press Enter to send or Shift + Enter for a new line. The page trims older entries when the history exceeds 500 entries or 2 MiB of text.
+- **Files** must be nonempty and no larger than 25 MiB. The recipient can accept or decline each offer. Only one transfer can run at a time. The page retains up to 50 MiB of received attachments. To free space, save a file and select **释放附件** (Release attachment).
+- **Images** can be still JPEG, PNG, or WebP files up to 25 MiB and 12 megapixels. The browser re-encodes them and may downscale them to meet the 10 MiB output limit. Send HEIC images or byte-for-byte originals as regular files. You can also drop files or paste images into the chat.
 
-在两个服务运行时从仓库根目录执行 `bash check.sh --browser`。浏览器测试优先使用 CHROME_PATH，其次使用 Windows 的 Chrome、Edge 或 Playwright Chromium。单独执行 `bash check.sh` 可跳过双端浏览器测试。脚本会重建 dist，请在测试前端空闲时运行。
+**正在发送** (Sending) means the client is processing the message. **已发送** (Sent) means the browser’s WebSocket accepted it. The recipient’s Worker acknowledges text once it has decrypted, validated, and queued it for display. For attachments, the recipient first verifies the SHA-256 digest of the entire file. **已送达** (Delivered) confirms receipt, without implying that anyone read or saved the content. Unacknowledged text becomes **状态未知** (Status unknown) on disconnect and is never resent automatically.
 
-- 服务端使用虚拟时钟检查截止边界、并发占位、错误证明、双端离线和令牌轮换。环回测试验证实际 WebSocket。
-- [协议测试](crypto/README.md) 覆盖 Noise、固定记录、错密钥、重放、换链和 READY 顺序。Worker 测试检查加入证明、文件边界、冲突、取消、完整性和在途窗口。
-- [浏览器测试](web/test/browser.mjs) 通过两个独立上下文验证一次性邀请、失效页、自动入房、文字回执、文件下载、PNG 预览和销毁。在测试 Worker 内延迟加密 READY 验证输入门控，并两次断开连接验证自动续连。桌面调整视口无法复现手机后台冻结。
+The page conceals messages in the background. A suspended browser tab may delay receipts. The theme menu offers system, light, and dark modes. Your choice lasts for the current page and preserves drafts and timers. Session details appear in a sidebar at widths of 1024 CSS pixels and above. On narrower screens, open them from the top bar.
 
-## 部署边界
+## Verification
 
-- 本地中转默认监听 127.0.0.1:8787，FRONTEND_ORIGIN 默认为 http://localhost:5173。RELAY_ADDR、FRONTEND_ORIGIN、WEB_DIST 可覆盖。DISABLE_CREATE=1 暂停新建。只有直接对端匹配 TRUSTED_PROXY 时才按 PROXY_HOPS 从右取转发地址。代理需覆盖不可信的转发头。
-- 测试环境需单独部署 HTTPS 静态入口与 Rust 中转，分别管理发布凭证。静态入口托管 web/dist，透传同源 /v1/ 和 WSS 升级。对 /r/{invite} 先向中转发送 HEAD 校验，再由静态入口返回自己的 index.html 或带 410 状态的 410.html。不要把邀请路径、完整 URL、凭证或载荷写入访问日志和错误日志。
-- 为 HTML、API 与邀请响应设置 no-store、no-referrer。参照 web/vite.config.ts 的预览 CSP，把本地 ws 地址替换为明确的 WSS 来源。确保 Worker 脚本也带 CSP，WASM 以 application/wasm 提供。构建会生成入口脚本 SRI 和 dist/SHA256SUMS。发布还需源码标签、双人复核与线上哈希监测。
-- 每端使用独立 Worker。PSK、RS 及待解密数据存在进程内，JS 字符串和浏览器副本无法保证物理擦除。页面代码或设备失陷、对方保存文件、剪贴板和截图仍有风险。详见 [协议边界](crypto/README.md)。
+Install the frontend dependencies and Rust Clippy. Run [check.sh](check.sh) from the repository root in Bash with `sha256sum` available.
 
-## 发布前仍需验证
+- `bash check.sh` checks protocol vectors, runs tests and Clippy for both Rust crates, tests WASM and the Worker, type-checks and builds the client, and verifies `SHA256SUMS`. It rebuilds `web/dist`.
+- `bash check.sh --browser` adds [two-client browser tests](web/test/browser.mjs). Keep the relay and preview server running. The tests cover themes, layouts, single-use invitations, delivery receipts, downloads, image previews, reconnection, and session cleanup.
 
-1. 使用同一个 HTTPS 测试网址，在手机 Safari 和 Chrome 记录浏览器版本、锁屏、切换应用、来电、换网、后台回收前后服务端判定的断线时刻、恢复结果和截止。等待 180 秒、聊天 120 秒宽限仍取规范初值。
-2. 四种电脑与手机组合实测输入法、文件选择、HEIC 拒绝、照片方向和透明度、25 MiB 传输、到期清理及内存峰值。
-3. 在目标机器记录 T10 的并发房间数、带宽、队列字节、文字延迟 P95 和清场耗时。复核生产代理、脱敏、构建复现与完整 T01–T37 矩阵，完成独立密码学评审。
+The browser tests look for an executable at `CHROME_PATH`, then Chrome and Edge at their default Windows paths, then Playwright Chromium. Set `CHAT_ORIGIN` to override the default test URL of `http://localhost:5173`.
+
+## Relay configuration and deployment
+
+The [relay](server/src/main.rs) reads these environment variables at startup. Relative paths resolve from its working directory.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `RELAY_ADDR` | `127.0.0.1:8787` | Relay listen address. Update the [Vite proxy target](web/vite.config.ts) if you change it. |
+| `FRONTEND_ORIGIN` | `http://localhost:5173` | Allowed frontend origin. Match the browser’s scheme, host, and port. |
+| `WEB_DIST` | `../web/dist` | Directory containing `index.html` for invitation requests handled by the relay. |
+| `DISABLE_CREATE` | Unset | Set to `1` to pause room creation. |
+| `TRUSTED_PROXY` | Unset | Trust forwarded addresses only when the direct peer matches this IP. |
+| `PROXY_HOPS` | `1` | Positive hop count from the right of the forwarded address list. |
+
+For cross-device testing, serve `web/dist` from a separate HTTPS frontend. Manage deployment credentials for the frontend and relay separately.
+
+1. Proxy same-origin `/v1/` requests to the relay and support WebSocket upgrades at `/v1/ws`. Overwrite untrusted forwarding headers.
+2. For `/r/{invite}`, send a `HEAD` request to the relay first. Serve the frontend’s own `index.html` for a valid invitation, `410.html` with HTTP 410 for an invalid invitation, and 503 if the relay is unavailable.
+3. Set `Cache-Control: no-store` and `Referrer-Policy: no-referrer` on HTML, API, and invitation responses. Adapt the CSP in the [Vite preview configuration](web/vite.config.ts) to your WSS origin. Apply CSP to Worker scripts too, and serve WASM as `application/wasm`.
+4. Keep invitation paths, full URLs, credentials, and payloads out of access and error logs. The [build script](web/integrity.mjs) generates entry-script subresource integrity metadata and `dist/SHA256SUMS`. Review source tags and verify deployed hashes before release.
+
+## Security limits and outstanding tests
+
+The relay sees connection metadata. A compromised page or device can expose plaintext. Physical erasure of browser and JavaScript memory copies cannot be guaranteed. The app cannot prevent screenshots, copying, or downloads, and it does not scan attachments for malware. See the [protocol and memory notes](crypto/README.md) (in Chinese).
+
+Before public release, complete an independent cryptographic review and the full T01–T37 acceptance suite. Test reconnection on real phones after screen locks, app switches, network changes, and background eviction. Check input methods, photo orientation and transparency, 25 MiB transfers, and peak memory use. On the target deployment, verify proxy behavior and log redaction, then measure concurrency, bandwidth, queue sizes, P95 text latency, and room cleanup time.
