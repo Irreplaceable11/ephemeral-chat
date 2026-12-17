@@ -153,8 +153,9 @@ impl Session {
                     .chain_update(self.c)
                     .chain_update(&s[..])
                     .finalize();
-                let code = digest[..16]
-                    .chunks_exact(2)
+                let (pairs, _) = digest[..16].as_chunks::<2>();
+                let code = pairs
+                    .iter()
                     .map(|x| format!("{:02X}{:02X}", x[0], x[1]))
                     .collect::<Vec<_>>()
                     .join(" ");

@@ -15,7 +15,7 @@ cargo clippy --manifest-path crypto/Cargo.toml --all-targets --locked -- -D warn
 node crypto/test-wasm.mjs
 ```
 
-本次 Windows Rust 1.97.1 与 wasm-bindgen 0.2.114 编译的 room_crypto_bg.wasm 的 SHA-256 为 `e953d3466afadc2d52aa2d4ab8a7c5a1011ea9525654a744e49575a1c0d81711`。重新构建后用 build.sh 输出核对。Node 测试使用 24.10.0。
+本次 Windows Rust 1.97.1 与 wasm-bindgen 0.2.114 编译的 room_crypto_bg.wasm 的 SHA-256 为 `df33ffda635575744f740e0f8662b4bfe149e0871655b387b01d7361f4038ff2`。重新构建后用 build.sh 输出核对。Node 测试使用 24.10.0。
 
 Rust 测试包含 [Cacophony 向量](https://github.com/centromere/cacophony/blob/master/vectors/cacophony.txt)、record-v2 两条记录、加入与续连派生、两种 READY 顺序、并发收发、错误上下文、错误 PSK、篡改、跳号和重放。Node 测试运行实际 WASM，先走随机握手，再逐字节对照 reference.json 的七帧、核对码与 RS。固定输入只用于测试。
 
