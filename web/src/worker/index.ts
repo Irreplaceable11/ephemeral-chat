@@ -179,11 +179,12 @@ function write(frame: Uint8Array) {
 function send(data: Uint8Array) {
   if (!alive()) return false;
   check(protocol && phase === "active");
-  // Limit file traffic before sealing. Text and receipts bypass the file budget.
-  if (data[0] === 13)
-    nextBlock = now() + ((data.length + 66) * 8) / transfer.limits.bulkKbps;
+  const bulk = data[0] === 13;
   try {
-    return write(protocol.seal(data));
+    const frame = protocol.seal(data);
+    // Charge the actual size, including any hybrid ratchet header.
+    if (bulk) nextBlock = now() + (frame.length * 8) / transfer.limits.bulkKbps;
+    return write(frame);
   } catch {
     retry();
     return false;

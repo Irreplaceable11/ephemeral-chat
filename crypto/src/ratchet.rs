@@ -10,6 +10,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub(super) struct Ratchet {
     root: Key,
     local: StaticSecret,
+    receiver: pq::Receiver,
+    pending_ct: Vec<u8>,
     remote: Option<Bytes>,
     send: Option<Key>,
     recv: Option<Key>,
@@ -51,11 +53,18 @@ fn record(
 }
 
 impl Ratchet {
-    pub fn new(root: Key, local: StaticSecret, remote: Option<Bytes>) -> Result<Self> {
+    pub fn new(
+        root: Key,
+        local: StaticSecret,
+        receiver: pq::Receiver,
+        remote: Option<(Bytes, &[u8])>,
+    ) -> Result<Self> {
         let mut r = Self {
             root,
             local,
-            remote,
+            receiver,
+            pending_ct: Vec::new(),
+            remote: remote.map(|(pk, _)| pk),
             send: None,
             recv: None,
             ns: 0,
@@ -63,16 +72,24 @@ impl Ratchet {
             pn: 0,
             remote_pn: 0,
         };
-        if let Some(pk) = remote {
-            r.send = Some(r.advance(pk)?);
+        if let Some((pk, ek)) = remote {
+            r.start_send(pk, ek)?;
         }
         Ok(r)
     }
 
-    fn advance(&mut self, pk: Bytes) -> Result<Key> {
+    fn start_send(&mut self, pk: Bytes, ek: &[u8]) -> Result<()> {
+        let (ct, kem) = pq::encapsulate(ek)?;
+        self.pending_ct = ct;
+        self.send = Some(self.advance(pk, &kem)?);
+        Ok(())
+    }
+
+    fn advance(&mut self, pk: Bytes, kem: &Bytes) -> Result<Key> {
         let dh = self.local.diffie_hellman(&PublicKey::from(pk));
         ensure(dh.was_contributory())?;
-        let material = derive::<64>(&self.root, dh.as_bytes(), b"room-v2/rk");
+        let mixed = hybrid(dh.as_bytes(), kem, &self.root);
+        let material = derive::<64>(&self.root, &mixed, b"room-v2/rk");
         self.root.copy_from_slice(&material[..32]);
         Ok(Key::new(material[32..].try_into().unwrap()))
     }
@@ -82,6 +99,12 @@ impl Ratchet {
         frame.extend(PublicKey::from(&self.local).as_bytes());
         frame.extend(self.pn.to_be_bytes());
         frame.extend(self.ns.to_be_bytes());
+        if self.ns == 0 {
+            ensure(self.pending_ct.len() == pq::CT)?;
+            frame.append(&mut self.pending_ct);
+            frame.extend(self.receiver.public());
+            ensure(frame.len() + msg.len() + 16 <= MAX)?;
+        }
         let ck = self.send.as_ref().ok_or(ERROR)?;
         frame.extend(record(c, ck, dir, &frame, msg, true)?);
         self.send = Some(next(ck, 2));
@@ -97,6 +120,7 @@ impl Ratchet {
         let n = u32::from_be_bytes(frame[46..50].try_into().unwrap());
         ensure(n < u32::MAX)?;
         let mut r = self.clone();
+        let mut header = 50;
         if self.remote == Some(pk) {
             ensure(n == self.nr && pn == self.remote_pn)?;
         } else {
@@ -106,12 +130,17 @@ impl Ratchet {
             r.nr = 0;
             r.remote = Some(pk);
             r.remote_pn = pn;
-            r.recv = Some(r.advance(pk)?);
+            header += pq::CT + pq::EK;
+            ensure(frame.len() >= header + 17)?;
+            let (ct, ek) = frame[50..header].split_at(pq::CT);
+            let kem = r.receiver.open(ct)?;
+            r.recv = Some(r.advance(pk, &kem)?);
             r.local = fresh_dh()?;
-            r.send = Some(r.advance(pk)?);
+            r.receiver = pq::Receiver::generate();
+            r.start_send(pk, ek)?;
         }
         let ck = r.recv.as_ref().ok_or(ERROR)?;
-        let msg = record(c, ck, dir, &frame[..50], &frame[50..], false)?;
+        let msg = record(c, ck, dir, &frame[..header], &frame[header..], false)?;
         r.recv = Some(next(ck, 2));
         r.nr += 1;
         Ok((r, msg))

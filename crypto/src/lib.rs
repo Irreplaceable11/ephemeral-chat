@@ -1,3 +1,4 @@
+mod pq;
 mod ratchet;
 #[cfg(test)]
 mod tests;
@@ -41,10 +42,36 @@ fn fresh_dh() -> Result<StaticSecret> {
     Ok(StaticSecret::from(*random()?))
 }
 
+fn hybrid(classical: &Bytes, kem: &Bytes, context: &Bytes) -> Key {
+    let mut input = Zeroizing::new([0u8; 64]);
+    input[..32].copy_from_slice(classical);
+    input[32..].copy_from_slice(kem);
+    let mut key = Key::new([0; 32]);
+    Hkdf::<Sha256>::new(Some(context), &input[..])
+        .expand(b"room-v2/hybrid-768", &mut key[..])
+        .unwrap();
+    key
+}
+
+struct Offer {
+    dh: StaticSecret,
+    bootstrap: pq::Receiver,
+    ratchet: pq::Receiver,
+}
+
+impl Offer {
+    fn encode(&self) -> Vec<u8> {
+        let mut data = PublicKey::from(&self.dh).as_bytes().to_vec();
+        data.extend(self.bootstrap.public());
+        data.extend(self.ratchet.public());
+        data
+    }
+}
+
 enum Phase {
     Initial(Box<HandshakeState>),
     Handshake(Box<HandshakeState>),
-    Bootstrap(TransportState, Bytes, Option<StaticSecret>),
+    Bootstrap(TransportState, Bytes, Option<Offer>),
     Confirm(Ratchet, String, Key),
     Verified(Ratchet),
     Closed,
@@ -116,36 +143,62 @@ impl Session {
                 let hash = h.get_handshake_hash().try_into().map_err(|_| ERROR)?;
                 let mut t = h.into_transport_mode().map_err(|_| ERROR)?;
                 let b0 = if self.dir == 1 {
-                    let key = fresh_dh()?;
-                    self.bootstrap(&mut t, 0x21, PublicKey::from(&key).as_bytes())?;
-                    Some(key)
+                    let offer = Offer {
+                        dh: fresh_dh()?,
+                        bootstrap: pq::Receiver::generate(),
+                        ratchet: pq::Receiver::generate(),
+                    };
+                    self.bootstrap(&mut t, 0x21, &offer.encode())?;
+                    Some(offer)
                 } else {
                     None
                 };
                 self.phase = Phase::Bootstrap(t, hash, b0);
             }
             Phase::Bootstrap(mut t, hash, b0) => {
-                ensure(payload.len() == 49)?;
-                let mut buf = Zeroizing::new([0; 49]);
-                ensure(t.read_message(payload, &mut buf[..]).map_err(|_| ERROR)? == 33)?;
+                let extra = if b0.is_some() { pq::CT } else { 2 * pq::EK };
+                ensure(payload.len() == 49 + extra)?;
+                let mut buf = Zeroizing::new(vec![0; payload.len()]);
+                ensure(t.read_message(payload, &mut buf[..]).map_err(|_| ERROR)? == 33 + extra)?;
                 ensure(buf[0] == 0x21 + self.dir)?;
                 let value: &Bytes = buf[1..33].try_into().unwrap();
-                let (pk, s, local, remote) = if let Some(key) = b0 {
+                let extension = &buf[33..33 + extra];
+                let (offer, ct, classical, kem, local, receiver, remote) = if let Some(b) = b0 {
                     (
-                        PublicKey::from(&key).to_bytes(),
+                        b.encode(),
+                        extension.to_vec(),
                         Key::new(*value),
-                        key,
+                        b.bootstrap.open(extension)?,
+                        b.dh,
+                        b.ratchet,
                         None,
                     )
                 } else {
-                    (*value, random()?, fresh_dh()?, Some(*value))
+                    let (ek, next) = extension.split_at(pq::EK);
+                    let (ct, kem) = pq::encapsulate(ek)?;
+                    let secret = random()?;
+                    let mut response = Zeroizing::new(Vec::with_capacity(32 + pq::CT));
+                    response.extend_from_slice(&secret[..]);
+                    response.extend_from_slice(&ct);
+                    self.bootstrap(&mut t, 0x22, &response)?;
+                    (
+                        buf[1..33 + extra].to_vec(),
+                        ct,
+                        secret,
+                        kem,
+                        fresh_dh()?,
+                        pq::Receiver::generate(),
+                        Some((*value, next)),
+                    )
                 };
                 self.c = Sha256::new()
                     .chain_update(&self.p)
                     .chain_update(hash)
-                    .chain_update(pk)
+                    .chain_update(offer)
+                    .chain_update(ct)
                     .finalize()
                     .into();
+                let s = hybrid(&classical, &kem, &self.c);
                 let sk = derive(&self.c, &s, b"room-v2/root");
                 let rs = derive(&self.c, &s, b"room-v2/resume");
                 let digest = Sha256::new()
@@ -159,9 +212,8 @@ impl Session {
                     .map(|x| format!("{:02X}{:02X}", x[0], x[1]))
                     .collect::<Vec<_>>()
                     .join(" ");
-                let mut r = Ratchet::new(sk, local, remote)?;
+                let mut r = Ratchet::new(sk, local, receiver, remote)?;
                 if self.dir == 0 {
-                    self.bootstrap(&mut t, 0x22, &s)?;
                     self.confirm(&mut r)?;
                 }
                 self.phase = Phase::Confirm(r, code, rs);
@@ -228,7 +280,7 @@ impl Session {
     fn create(dir: u8, room: &[u8], epoch: u64, expires: u64, psk: &[u8]) -> Result<Self> {
         ensure(dir <= 1 && epoch > 0 && expires > 0 && room.len() == 16 && psk.len() == 32)?;
         let p = [
-            b"room-v2".as_slice(),
+            b"room-v2/X25519+ML-KEM-768/1".as_slice(),
             room,
             &epoch.to_be_bytes(),
             &expires.to_be_bytes(),
@@ -305,16 +357,16 @@ impl Session {
         Ok(())
     }
 
-    fn bootstrap(&mut self, t: &mut TransportState, tag: u8, data: &Bytes) -> Result<()> {
-        let mut msg = Zeroizing::new([0; 33]);
+    fn bootstrap(&mut self, t: &mut TransportState, tag: u8, data: &[u8]) -> Result<()> {
+        let mut msg = Zeroizing::new(vec![0; 1 + data.len()]);
         msg[0] = tag;
         msg[1..].copy_from_slice(data);
         let mut frame = self.header(2);
-        frame.resize(59, 0);
+        frame.resize(27 + data.len(), 0);
         ensure(
             t.write_message(&msg[..], &mut frame[10..])
                 .map_err(|_| ERROR)?
-                == 49,
+                == 17 + data.len(),
         )?;
         self.outbound.push_back(frame);
         Ok(())

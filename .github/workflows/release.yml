@@ -21,6 +21,8 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
+      - name: Extract release notes
+        run: node .github/release-notes.mjs "$TAG" > release-notes.md
       - name: Build crypto from source
         run: |
           rustup target add wasm32-unknown-unknown
@@ -40,7 +42,9 @@ jobs:
           mkdir -p staging/ephemeral-chat release
           install -m755 server/target/release/ephemeral-relay staging/ephemeral-chat/
           cp -R web/dist staging/ephemeral-chat/web
-          cp server/relay.env.example README.md README.zh-CN.md verify-deployment.sh staging/ephemeral-chat/
+          cp server/relay.env.example README.md README.zh-CN.md CHANGELOG.md verify-deployment.sh staging/ephemeral-chat/
+          install -Dm644 crypto/README.md staging/ephemeral-chat/crypto/README.md
+          cp release-notes.md release/
           tar -C staging -czf "release/$archive" ephemeral-chat
           cd release
           sha256sum "$archive" > SHA256SUMS
@@ -55,6 +59,7 @@ jobs:
           path: |
             release/*.tar.gz
             release/SHA256SUMS
+            release/release-notes.md
           if-no-files-found: error
           retention-days: 3
 
@@ -74,5 +79,5 @@ jobs:
           set -euo pipefail
           sha256sum -c SHA256SUMS
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "$TAG" --generate-notes \
+            --title "$TAG" --notes-file release-notes.md \
             "ephemeral-chat-$TAG-linux-amd64.tar.gz" SHA256SUMS

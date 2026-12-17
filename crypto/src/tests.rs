@@ -167,6 +167,55 @@ fn binding_and_wrong_psk() {
 }
 
 #[test]
+fn reject_classical_prologue() {
+    let legacy = [
+        b"room-v2".as_slice(),
+        &[1; 16],
+        &1u64.to_be_bytes(),
+        &100u64.to_be_bytes(),
+    ]
+    .concat();
+    let mut h = Builder::new(PATTERN.parse().unwrap())
+        .prologue(&legacy)
+        .unwrap()
+        .psk(0, &[2; 32])
+        .unwrap()
+        .build_initiator()
+        .unwrap();
+    let mut a = Session::new(0, &[1; 16], 1, 100, vec![2; 32]).unwrap();
+    let mut b = Session::new(1, &[1; 16], 1, 100, vec![2; 32]).unwrap();
+    b.start().unwrap();
+    a.write_handshake(&mut h).unwrap();
+    assert!(b.receive(&a.pop().unwrap()).is_err());
+    assert!(b.pop().is_none());
+}
+
+#[test]
+fn hybrid_chain_boundaries_and_tampering() {
+    let max = MAX - 66 - pq::CT - pq::EK;
+    for offset in [50, 50 + pq::CT, 49 + pq::CT + pq::EK, MAX - 1] {
+        let (mut a, mut b) = ready(false);
+        let mut msg = vec![b'a'; max];
+        msg[0] = 3;
+        let mut frame = a.seal(msg).unwrap();
+        assert_eq!(frame.len(), MAX);
+        frame[offset] ^= 1;
+        assert!(b.receive(&frame).is_err());
+        frame[offset] ^= 1;
+        assert!(b.receive(&frame).is_err());
+    }
+    let (mut a, mut b) = ready(false);
+    for expected in [MAX, MAX - pq::CT - pq::EK] {
+        let msg = vec![3; max];
+        let frame = a.seal(msg.clone()).unwrap();
+        assert_eq!(frame.len(), expected);
+        assert_eq!(b.receive(&frame).unwrap(), msg);
+    }
+    let (mut a, _) = ready(false);
+    assert!(a.seal(vec![3; max + 1]).is_err());
+}
+
+#[test]
 fn reconnect_rekeys() {
     let (mut a, _) = ready(true);
     let rs = a.resume().unwrap();

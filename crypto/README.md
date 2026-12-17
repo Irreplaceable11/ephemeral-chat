@@ -1,6 +1,13 @@
 # Worker 协议核心
 
-本目录实现 v2.2 第 04–06 节。固定使用 Snow 0.10.3 的 Noise_NNpsk0_25519_ChaChaPoly_SHA256。项目在 [经典双棘轮](https://signal.org/docs/specifications/doubleratchet/) 基础上按文档实现有序状态机，MAX_SKIP 为 0。使用 x25519-dalek 3.0.0（与 Snow 共用 curve25519-dalek 5.1.0）、hkdf 0.12.4、hmac 0.12.1、sha2 0.10.9 和 aes-gcm 0.10.3。完整依赖见 Cargo.lock。未做独立密码学审计，尚不满足公开发布条件。
+当前实现采用项目自定义的混合双棘轮，以下变更取代 v2.2 第 04–06 节对应内容。MAX_SKIP 为 0。未做独立密码学审计，仅供测试。与 Signal Triple Ratchet 不互通。
+
+## 混合后量子加密协议第 1 版
+
+- 保留外层 v2 中转帧和 Noise_NNpsk0_25519_ChaChaPoly_SHA256。每次建连和续连都把 Noise 前导 P 的标签改为 ASCII `room-v2/X25519+ML-KEM-768/1`，其余字段顺序不变。旧端认证失败，禁止回退。
+- 在 Noise 加密通道内，B 发送 0x21 ∥ offer。offer 为 B0 的 X25519 公钥及两把独立的 ML-KEM-768 公钥（各 1184 字节），分别供引导和首条发送链使用。A 发送 0x22 ∥ 32 字节随机秘密 S ∥ 引导密文 CT（1088 字节）。
+- C = SHA256(P ∥ Noise 握手哈希 ∥ offer ∥ CT)。定义 mix(salt, x, k) 为 HKDF-SHA256，输入 x ∥ k，info 为 `room-v2/hybrid-768`，输出 32 字节。用 mix(C, S, 引导 KEM 共享秘密) 代替原 S 派生根密钥、续连密钥与核对码。双方完成 CONFIRM 前不公开核对码和续连密钥。
+- 每次换链将 mix(RK, X25519 共享秘密, 本链 KEM 共享秘密) 作为原 KDF_RK 的输入。仅 N=0 的帧在原 50 字节头后追加 KEM 密文和下一把接收公钥，整个扩展头纳入 AES-GCM 的 AAD。后续同链消息继续使用对称棘轮。48 KiB 帧上限不变，首帧最多承载 46814 字节明文。
 
 ## 构建与检验
 
@@ -15,11 +22,11 @@ cargo clippy --manifest-path crypto/Cargo.toml --all-targets --locked -- -D warn
 node crypto/test-wasm.mjs
 ```
 
-本次 Windows Rust 1.97.1 与 wasm-bindgen 0.2.114 编译的 room_crypto_bg.wasm 的 SHA-256 为 `df33ffda635575744f740e0f8662b4bfe149e0871655b387b01d7361f4038ff2`。重新构建后用 build.sh 输出核对。Node 测试使用 24.10.0。
+本次 Windows Rust 1.97.1 与 wasm-bindgen 0.2.114 编译的 room_crypto_bg.wasm 的 SHA-256 为 `68c434a77011f5c9e1b9677b57b22d07bec585c26dd75c3d2da60698a386a635`。重新构建后用 build.sh 输出核对。Node 测试使用 24.11.1。
 
 Rust 测试包含 [Cacophony 向量](https://github.com/centromere/cacophony/blob/master/vectors/cacophony.txt)、record-v2 两条记录、加入与续连派生、两种 READY 顺序、并发收发、错误上下文、错误 PSK、篡改、跳号和重放。Node 测试运行实际 WASM，先走随机握手，再逐字节对照 reference.json 的七帧、核对码与 RS。固定输入只用于测试。
 
-可选复算使用独立 Python 实现。在隔离的虚拟环境中安装 `noiseprotocol==0.3.1` 和 `cryptography==51.0.1`，执行 `python crypto/reference.py` 并与 reference.json 比较。预设临时私钥的测试警告符合预期。该样例覆盖两次 Noise 握手、B0 和 S 引导密文、双方 CONFIRM 和 A 的首条 READY。它没有覆盖全部状态、异常分支和跨浏览器实现。
+可选复算使用独立 Python 实现。在隔离的虚拟环境中安装 `noiseprotocol==0.3.1`、`kyber-py==1.2.0` 和 `cryptography==51.0.1`，执行 `python crypto/reference.py` 并与 reference.json 比较。预设临时私钥的测试警告符合预期。该样例覆盖两次 Noise 握手、B0 和 S 引导密文、双方 CONFIRM 和 A 的首条 READY。它没有覆盖全部状态、异常分支和跨浏览器实现。
 
 ## 接口与内存边界
 

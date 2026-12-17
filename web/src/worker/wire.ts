@@ -37,7 +37,7 @@ export function record(type: number, payload: object) {
 export function textRecord(text: string, id = "A".repeat(22)) {
   if (!text.trim() || utf8.encode(text).length > 8192) return;
   const data = record(3, { id, text });
-  const max = 48 * 1024 - 66; // Ratchet::seal frame overhead
+  const max = 48 * 1024 - 66 - 1088 - 1184; // First message in a hybrid chain
   if (data.length > max) return;
   // Trailing JSON whitespace keeps the original strict field set.
   const padded = new Uint8Array(

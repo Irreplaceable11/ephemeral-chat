@@ -32,6 +32,7 @@ test("text padding preserves the original strict JSON schema", () => {
 test("reject overflows before sealing, including JSON escapes", () => {
   assert.equal(textRecord("a".repeat(8193)), undefined);
   assert.equal(textRecord("\u0001".repeat(8192)), undefined);
-  assert.equal(textRecord("\u0001".repeat(8174)).length, 49152 - 66);
-  assert.equal(textRecord("\u0001".repeat(8174) + "a"), undefined);
+  const boundary = "\u0001".repeat(7795) + "aa";
+  assert.equal(textRecord(boundary).length, 49152 - 66 - 1088 - 1184);
+  assert.equal(textRecord(boundary + "a"), undefined);
 });

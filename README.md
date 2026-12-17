@@ -1,10 +1,12 @@
 # 片语 (Pianyu) · Ephemeral chat for two
 
-[简体中文](README.zh-CN.md) · English · [Deployment guide](#relay-configuration-and-deployment)
+[简体中文](README.zh-CN.md) · English · [Deployment guide](#relay-configuration-and-deployment) · [Changelog](CHANGELOG.md)
 
 Pianyu lets two people exchange end-to-end encrypted messages, images, and files in a browser without creating accounts. The Vue 3 client runs the Rust/WASM encryption code in a Web Worker. The Rust relay keeps room state in process memory. Restarting the relay ends all existing rooms.
 
 > **For testing only.** The protocol has not undergone an independent security review. Anyone with the complete invitation can join first. The app cannot verify who joined. Share the link or QR code privately and use test data.
+
+Pianyu uses **hybrid post-quantum encryption**. Clients combine X25519 with the post-quantum key encapsulation mechanism ML-KEM-768 to derive keys during session setup, reconnection and ratchet key changes. AES-256-GCM encrypts messages and attachments. Both peers need the updated client. Older clients cannot join. See the [protocol details](crypto/README.md).
 
 ## Try it locally
 
