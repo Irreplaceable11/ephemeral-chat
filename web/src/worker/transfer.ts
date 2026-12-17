@@ -1,5 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import type { RoomEvent, Kind, Offer } from "../shared";
+import { defaultLimits } from "../limits.ts";
 import {
   check,
   decode,
@@ -52,6 +53,14 @@ class Job {
   }
 }
 export class Transfer {
+  limits = defaultLimits;
+  private exceedsLimit(offer: Offer) {
+    return (
+      offer.size >
+      (offer.kind === "image" ? this.limits.imageMiB : this.limits.fileMiB) *
+        1048576
+    );
+  }
   private job?: Job;
   private cancelled = new Set<string>();
   private send: (data: Uint8Array) => void;
@@ -67,6 +76,11 @@ export class Transfer {
     this.writable = writable;
   }
   offer(file: File, kind: Kind) {
+    if (this.limits.paused)
+      return this.emit({
+        type: "ERROR",
+        message: "服务器繁忙，暂时无法发送新附件",
+      });
     if (this.job)
       return this.emit({ type: "ERROR", message: "请先完成当前传输" });
     const offer = {
@@ -79,6 +93,7 @@ export class Transfer {
     };
     try {
       validOffer(offer);
+      check(!this.exceedsLimit(offer));
     } catch {
       return this.emit({
         type: "ERROR",
@@ -125,12 +140,17 @@ export class Transfer {
   }
   private pump() {
     const j = this.job;
+    // Keep roughly 125 ms of chunks in flight, bounded by the protocol window.
+    const windowBlocks = Math.min(
+      8,
+      Math.ceil((this.limits.bulkKbps * 125 * 0.125) / block),
+    );
     if (
       !j?.file ||
       j.reading ||
       !j.accepted ||
       j.next >= j.offer.chunks ||
-      j.next - j.ack >= 8 ||
+      j.next - j.ack >= windowBlocks ||
       !this.writable()
     )
       return;
@@ -172,6 +192,16 @@ export class Transfer {
     if (type === 10) {
       const offer = payload as unknown as Offer;
       validOffer(offer);
+      if (this.limits.paused || this.exceedsLimit(offer)) {
+        this.discard(id);
+        this.send(record(12, { id }));
+        return this.emit({
+          type: "ERROR",
+          message: this.limits.paused
+            ? "服务器繁忙，暂时无法接收新附件"
+            : "附件超过本站大小限制，已拒绝",
+        });
+      }
       if (j) {
         check(j.file && !j.accepted && id !== j.offer.id);
         const local = decode(j.offer.id, 16);

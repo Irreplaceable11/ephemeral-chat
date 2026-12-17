@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Transfer, validOffer } from "../src/worker/transfer.ts";
+import { defaultLimits, parseLimits } from "../src/limits.ts";
 import {
   proof,
   verifier,
@@ -52,6 +53,29 @@ test("T05 / T07 byte limits and unsafe names", () => {
     assert.throws(() => validOffer({ ...base, size, chunks }));
   for (const name of ["..", "a/b", "x\\f", "a\u202eb", "测".repeat(61)])
     assert.throws(() => validOffer({ ...base, name, size: 1, chunks: 1 }));
+});
+test("overload pauses new offers and preserves accepted transfers", async () => {
+  const a = endpoint(),
+    b = endpoint();
+  const file = new File(["hello"], "a.txt");
+  a.transfer.offer(file, "file");
+  a.sendTo(b);
+  b.transfer.decide(b.events[0].offer.id, true);
+  b.sendTo(a);
+  a.transfer.limits = b.transfer.limits = { ...defaultLimits, paused: true };
+  for (let i = 0; i < 50 && a.events.at(-1).type !== "ATTACHMENT"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    a.sendTo(b);
+    b.sendTo(a);
+  }
+  assert.equal(a.events.at(-1).type, "ATTACHMENT");
+  a.transfer.offer(file, "file");
+  assert.equal(a.events.at(-1).type, "ERROR");
+  assert.equal(a.output.length, 0);
+  a.transfer.limits = defaultLimits;
+  a.transfer.offer(file, "file");
+  a.sendTo(b);
+  assert.equal(b.output.at(-1)[0], 12);
 });
 function endpoint() {
   const output = [],
@@ -109,29 +133,61 @@ test("T15 simultaneous offers resolve to one transfer", () => {
   assert.equal(live(a)[0].offer.id, live(b)[0].offer.id);
   assert.notEqual(live(a)[0].mine, live(b)[0].mine);
 });
-test("T05 eight-block window, digest and round trip", async () => {
-  const a = endpoint(),
-    b = endpoint();
-  const data = new Uint8Array(32768 * 9 + 1).fill(73);
-  a.transfer.offer(new File([data], "test.txt"), "file");
-  a.sendTo(b);
-  b.transfer.decide(b.events[0].offer.id, true);
-  b.sendTo(a);
-  for (let i = 0; i < 100 && a.output.length < 8; i++)
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  assert.equal(a.output.length, 8);
-  for (
-    let i = 0;
-    i < 100 && !a.events.some((e) => e.type === "ATTACHMENT");
-    i++
-  ) {
-    a.sendTo(b);
-    b.sendTo(a);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  assert.deepEqual(
-    new Uint8Array(await b.events.at(-1).blob.arrayBuffer()),
-    data,
+test("deployment policy rejects unsupported values and oversized transfers in both directions", () => {
+  for (const bad of [
+    { imageMiB: 11 },
+    { fileMiB: 26 },
+    { bulkKbps: 0 },
+    { targetKiB: 2049 },
+  ])
+    assert.throws(() => parseLimits({ ...defaultLimits, ...bad }));
+  const a = endpoint();
+  a.transfer.limits = parseLimits({
+    ...defaultLimits,
+    fileMiB: 1,
+    imageMiB: 1,
+  });
+  const size = 1048577;
+  a.transfer.offer(new File([new Uint8Array(size)], "test.bin"), "file");
+  assert.equal(a.events.at(-1).type, "ERROR");
+  assert.equal(a.output.length, 0);
+  a.transfer.receive(
+    record(10, { ...base, kind: "image", mime: "image/png", size, chunks: 33 }),
   );
-  assert.equal(a.events.at(-1).type, "ATTACHMENT");
+  assert.equal(a.output[0][0], 12);
+  assert.ok(!a.events.some((e) => e.type === "OFFER"));
+  a.transfer.offer(new File(["ok"], "test.txt"), "file");
+  assert.equal(a.events.at(-1).type, "OFFER");
 });
+for (const [bulkKbps, windowBlocks] of [
+  [3500, 2],
+  [20000, 8],
+])
+  test(`T05 ${windowBlocks}-block window, digest and round trip`, async () => {
+    const a = endpoint(),
+      b = endpoint();
+    a.transfer.limits = { ...defaultLimits, bulkKbps };
+    const data = new Uint8Array(32768 * 9 + 1).fill(73);
+    a.transfer.offer(new File([data], "test.txt"), "file");
+    a.sendTo(b);
+    b.transfer.decide(b.events[0].offer.id, true);
+    b.sendTo(a);
+    for (let i = 0; i < 100 && a.output.length < windowBlocks; i++)
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(a.output.length, windowBlocks);
+    for (
+      let i = 0;
+      i < 100 && !a.events.some((e) => e.type === "ATTACHMENT");
+      i++
+    ) {
+      a.sendTo(b);
+      b.sendTo(a);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.deepEqual(
+      new Uint8Array(await b.events.at(-1).blob.arrayBuffer()),
+      data,
+    );
+    assert.equal(a.events.at(-1).type, "ATTACHMENT");
+  });

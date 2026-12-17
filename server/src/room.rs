@@ -20,6 +20,7 @@ pub enum Command {
 }
 #[derive(Default)]
 struct Seat {
+    last_policy: Option<adaptive::Policy>,
     link: Option<Link>,
     resume: Option<String>,
     grace: Option<Instant>,
@@ -39,6 +40,7 @@ impl Seat {
     }
 }
 pub struct Room {
+    waiting: Option<Slot>,
     app: App,
     id: String,
     ticket: Option<String>,
@@ -50,6 +52,11 @@ pub struct Room {
     failures: Counter,
     changes: VecDeque<Instant>,
 }
+fn same(stored: &Option<String>, given: &str) -> bool {
+    stored
+        .as_deref()
+        .is_some_and(|s| bool::from(s.as_bytes().ct_eq(given.as_bytes())))
+}
 impl Room {
     pub fn new(
         app: App,
@@ -58,11 +65,13 @@ impl Room {
         invite: String,
         verifier: [u8; 32],
         expires: Instant,
+        waiting: Slot,
     ) -> Self {
         Self {
             app,
             id,
             ticket: Some(ticket),
+            waiting: Some(waiting),
             invite: Some(invite),
             verifier,
             expires,
@@ -128,7 +137,7 @@ impl Room {
         now: Instant,
     ) -> Result<(), &'static str> {
         let (index, event) = match request {
-            Request::Bind { creator_ticket } if self.ticket.as_ref() == Some(&creator_ticket) => {
+            Request::Bind { creator_ticket } if same(&self.ticket, &creator_ticket) => {
                 self.app
                     .registry
                     .lock()
@@ -138,7 +147,7 @@ impl Room {
                 self.ticket = None;
                 (0, "BOUND")
             }
-            Request::Join { invite, join_proof } if self.invite.as_ref() == Some(&invite) => {
+            Request::Join { invite, join_proof } if same(&self.invite, &invite) => {
                 let proof = decode::<32>(&join_proof).ok_or("GONE")?;
                 if !bool::from(self.verifier.ct_eq(Sha256::digest(proof).as_slice())) {
                     let ip_ok = allow_ip(&mut self.app.registry.lock().unwrap().failures, ip, 30);
@@ -158,6 +167,7 @@ impl Room {
                     .invitations
                     .remove(&invite);
                 self.invite = None;
+                self.waiting = None;
                 self.expires = now + TTL;
                 self.epoch = 1;
                 (1, "PAIRED")
@@ -169,7 +179,7 @@ impl Room {
                 let i = self
                     .seats
                     .iter()
-                    .position(|s| s.resume.as_ref() == Some(&resume_token))
+                    .position(|s| same(&s.resume, &resume_token))
                     .ok_or("GONE")?;
                 if self.seats[i].link.is_some() {
                     return Err("BUSY");
@@ -229,7 +239,17 @@ impl Room {
                 }
                 seat.probes.push_back(probe.clone());
                 seat.ping = Some(now + Duration::from_secs(5));
-                self.send(index, json!({"type":"PING","probeId":probe}), now)
+                let mut ping = json!({"type":"PING","probeId":probe});
+                if seat.link.as_ref().is_some_and(|link| link.live_limits) {
+                    let policy = self.app.egress.policy();
+                    if seat.last_policy != Some(policy) {
+                        ping["bulkKbps"] = json!(policy.bulk_kbps);
+                        ping["targetKiB"] = json!(policy.target_kib);
+                        ping["paused"] = json!(policy.level == adaptive::Level::Overloaded);
+                        seat.last_policy = Some(policy);
+                    }
+                }
+                self.send(index, ping, now)
             }
         }
         None
@@ -288,8 +308,7 @@ impl Room {
                     return None;
                 }
                 let peer = self.seats[1 - index].link.as_ref()?;
-                // Keep room for control messages even under sustained data pressure.
-                if peer.tx.capacity() <= 16 {
+                if peer.tx.capacity() == 0 {
                     return self.slow_peer(1 - index, now);
                 }
                 let Ok(local) = peer
@@ -300,6 +319,7 @@ impl Room {
                     return self.slow_peer(1 - index, now);
                 };
                 let packet = Packet {
+                    queued: now,
                     message: Message::Binary(data),
                     epoch: Some(epoch),
                     permits: Some((local, global)),

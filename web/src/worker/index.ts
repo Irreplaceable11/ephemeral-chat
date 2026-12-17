@@ -10,10 +10,12 @@ import {
   random,
   read,
   record,
+  textRecord,
   utf8,
   verifier,
 } from "./wire.ts";
 import { Transfer } from "./transfer";
+import { parseLimits } from "../limits.ts";
 
 type Reason = Extract<RoomEvent, { type: "ENDED" }>["reason"];
 type Control = Record<string, unknown>;
@@ -32,6 +34,7 @@ let secret: Uint8Array,
   rs: Uint8Array | undefined,
   pending: Uint8Array | undefined;
 let socket: WebSocket | undefined, protocol: Protocol | undefined;
+let pendingCode: string | undefined;
 let ended = false,
   hidden = false,
   bound = false;
@@ -63,6 +66,7 @@ const transfer = new Transfer(
     now() >= nextBlock,
 );
 let nextBlock = 0;
+let liveLimits = false;
 
 function post(event: RoomEvent, id = requestId) {
   self.postMessage({ ...event, sessionId, requestId: id, epoch });
@@ -110,6 +114,7 @@ function reset() {
   protocol = undefined;
   pending?.fill(0);
   pending = undefined;
+  pendingCode = undefined;
   receipts.clear();
   buffer = buffer.filter(
     (e) =>
@@ -175,7 +180,8 @@ function send(data: Uint8Array) {
   if (!alive()) return false;
   check(protocol && phase === "active");
   // Limit file traffic before sealing. Text and receipts bypass the file budget.
-  if (data[0] === 13) nextBlock = now() + 12;
+  if (data[0] === 13)
+    nextBlock = now() + ((data.length + 66) * 8) / transfer.limits.bulkKbps;
   try {
     return write(protocol.seal(data));
   } catch {
@@ -190,16 +196,20 @@ function incoming(frame: Uint8Array) {
   if (result.rs) {
     check(phase === "handshake" && !pending);
     pending = result.rs;
+    pendingCode = result.code;
     write(protocol.ready());
   }
   if (result.ready) {
     check(phase === "handshake" && pending);
     // Commit only after authenticated READY. Never fall back to the link once paired.
+    const first = !rs;
     rs?.fill(0);
     rs = pending;
     pending = undefined;
     secret.fill(0);
     status("active");
+    if (first && pendingCode) emit({ type: "SAFETY_CODE", code: pendingCode });
+    pendingCode = undefined;
   }
   const data = result.message;
   if (!data) return;
@@ -256,7 +266,7 @@ function control(raw: string) {
       unlock();
       return;
     }
-    return end(c.code === "LIMIT" ? "disconnect" : "protocol");
+    return end(c.code === "LIMIT" ? "limited" : "protocol");
   }
   if (c.type === "ENDED") {
     fields(c, "type reason");
@@ -266,8 +276,15 @@ function control(raw: string) {
     return end(c.reason as Reason);
   }
   if (c.type === "PING") {
-    fields(c, "type probeId");
+    fields(
+      c,
+      liveLimits ? "type probeId bulkKbps targetKiB paused" : "type probeId",
+    );
     decode(c.probeId, 16);
+    if (liveLimits && c.paused !== undefined) {
+      transfer.limits = parseLimits({ ...transfer.limits, ...c });
+      emit({ type: "LIMITS", limits: transfer.limits });
+    }
     socket!.send(JSON.stringify({ type: "PONG", probeId: c.probeId }));
     return;
   }
@@ -367,7 +384,10 @@ function connect() {
   connectEnd = started + 5000;
   const url = new URL("/v1/ws", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = (socket = new WebSocket(url));
+  const ws = (socket = new WebSocket(
+    url,
+    liveLimits ? ["room-limits-v1"] : [],
+  ));
   ws.binaryType = "arraybuffer";
   ws.onopen = () => {
     if (ws !== socket || !alive()) return;
@@ -410,6 +430,21 @@ async function begin(cmd: Request) {
   }
   try {
     if (ended) return;
+    const response = await fetch("/v1/limits", {
+      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
+      cache: "no-store",
+      credentials: "omit",
+    });
+    if (!response.ok) return end("configuration");
+    const config = parse(await response.text());
+    transfer.limits = parseLimits(config);
+    liveLimits = config.paused !== undefined;
+    if (ended) return;
+    emit({ type: "LIMITS", limits: transfer.limits });
+  } catch {
+    return end("configuration");
+  }
+  try {
     if (cmd.type === "JOIN") {
       role = "B";
       decode(cmd.invite);
@@ -426,6 +461,7 @@ async function begin(cmd: Request) {
         cache: "no-store",
         credentials: "omit",
       });
+      if (response.status === 429) return end("limited");
       if (!response.ok) return end("disconnect");
       const c = parse(await response.text());
       if (ended) return;
@@ -500,17 +536,13 @@ function command(cmd: Request) {
   if (hidden || checking || epoch !== cmd.epoch) return;
   if (phase !== "active") return;
   if (cmd.type === "SEND_TEXT") {
-    if (
-      typeof cmd.text !== "string" ||
-      !cmd.text.trim() ||
-      utf8.encode(cmd.text).length > 8192 ||
-      receipts.size >= 500
-    )
-      return emit({ type: "ERROR", message: "消息过长或有太多未确认消息" });
     const id = encode(random(16));
+    const data = typeof cmd.text === "string" && textRecord(cmd.text, id);
+    if (!data || receipts.size >= 500)
+      return emit({ type: "ERROR", message: "消息过长或有太多未确认消息" });
     receipts.add(id);
     emit({ type: "TEXT", id, text: cmd.text, mine: true });
-    if (send(record(3, { id, text: cmd.text }))) emit({ type: "SENT", id });
+    if (send(data)) emit({ type: "SENT", id });
   } else if (cmd.type === "OFFER_FILE" && cmd.file instanceof File)
     transfer.offer(cmd.file, cmd.kind);
   else if (cmd.type === "DECIDE_FILE")

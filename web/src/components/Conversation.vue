@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-vue-next";
 import { bytes, type Entry, type useRoom } from "../session/useRoom";
+import { textRecord } from "../worker/wire";
 import { decode, encodeImage, MiB } from "../session/images";
 import type { Kind } from "../shared";
 import Sheet from "./Sheet.vue";
@@ -31,6 +32,7 @@ const {
   trimmed,
   transfer,
   used,
+  limits,
   seconds,
   recheck,
   phase,
@@ -81,7 +83,7 @@ function resize() {
 }
 function send() {
   if (!valid() || composing || !draft.value.trim()) return;
-  if (bytes(draft.value) > 8192) return warn("文字超过 8 KiB，请分条发送");
+  if (!textRecord(draft.value)) return warn("消息过长，请分条发送");
   post({ type: "SEND_TEXT", text: draft.value });
   draft.value = "";
   void nextTick(resize);
@@ -108,7 +110,7 @@ function endComposition() {
 
 const imageInput = ref<HTMLInputElement>();
 const fileInput = ref<HTMLInputElement>();
-const selected = ref<{ file: File; kind: Kind; fallback?: boolean }>();
+const selected = ref<{ file: File; kind: Kind }>();
 const preparing = ref(false);
 const preview = ref(false);
 const canvas = ref<HTMLCanvasElement>();
@@ -199,8 +201,10 @@ async function paint(blob: Blob, current: () => boolean) {
 async function prepare(file: File, kind: Kind) {
   if (!valid() || selected.value || preparing.value || preview.value) return;
   if (transfer.value) return warn("请等待当前附件传输结束");
-  if (!file.size || file.size > 25 * MiB)
-    return warn("请选择不超过 25 MiB 的非空文件");
+  if (limits.value.paused) return warn("服务器繁忙，暂时无法发送新附件");
+  const max = kind === "image" ? 25 : limits.value.fileMiB;
+  if (!file.size || file.size > max * MiB)
+    return warn(`请选择不超过 ${max} MiB 的非空文件`);
   if (
     bytes(file.name) > 180 ||
     /[\\/\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(
@@ -214,7 +218,7 @@ async function prepare(file: File, kind: Kind) {
   try {
     if (kind === "file") selected.value = { file, kind };
     else {
-      const result = await encodeImage(file, current);
+      const result = await encodeImage(file, current, limits.value);
       if (!current()) return;
       selected.value = { ...result, kind };
       await paint(result.file, current);
@@ -488,12 +492,14 @@ onUnmounted(() => {
         <p>
           {{
             selected.kind === "image"
-              ? "已转为标准色彩，已移除位置信息。"
+              ? "已自动压缩并移除位置信息。如需原图，请改用文件发送。"
               : "原文件可能包含位置、作者等元数据。对方可以保存文件。"
           }}
-          {{ selected.fallback ? "已转为 JPEG，透明区域已铺白。" : "" }}
         </p>
-        <p v-if="seconds < 30 + selected.file.size / MiB" class="danger">
+        <p
+          v-if="seconds < 30 + selected.file.size / (limits.bulkKbps * 125)"
+          class="danger"
+        >
           剩余时间较短，传输可能无法完成。
         </p>
         <button

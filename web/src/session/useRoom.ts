@@ -2,6 +2,7 @@ import { computed, onUnmounted, ref } from "vue";
 import type { Command, Phase, Response, Request, Offer } from "../shared";
 import { usePageLifecycle, useWakeLock } from "./lifecycle";
 import { MiB } from "./images";
+import { defaultLimits } from "../limits";
 import workerUrl from "../worker/index.ts?worker&url";
 
 function createWorker() {
@@ -38,6 +39,8 @@ const reasons = {
   manual: "会话已结束",
   ttl: "房间已到期",
   disconnect: "已超过重连时间",
+  limited: "请求已达上限，请稍后再试",
+  configuration: "暂时无法获取传输配置，请稍后再试",
   protocol: "安全检查失败",
   gone: "邀请已失效",
   unsupported: "浏览器不支持此加密方式",
@@ -51,6 +54,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
   );
   const ending = ref("");
   const link = ref("");
+  const safetyCode = ref("");
+  const limits = ref(defaultLimits);
   const epoch = ref(0);
   const masked = ref(false);
   const notice = ref("");
@@ -129,7 +134,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     masked.value = true;
     ending.value = reason;
     phase.value = "ended";
-    secret = link.value = notice.value = "";
+    secret = link.value = safetyCode.value = notice.value = "";
     transfer.value = undefined;
     entries.value = [];
     masked.value = false;
@@ -223,6 +228,12 @@ export function useRoom(invite: string, takeSecret: () => string) {
         tick();
         break;
       }
+      case "LIMITS":
+        limits.value = e.limits;
+        break;
+      case "SAFETY_CODE":
+        safetyCode.value = e.code;
+        break;
       case "INVITE":
         if (!paired) link.value = e.url;
         break;
@@ -320,6 +331,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
     phase,
     ending,
     link,
+    safetyCode,
+    limits,
     epoch,
     masked,
     notice,

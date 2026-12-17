@@ -1,3 +1,6 @@
+mod adaptive;
+mod hardware;
+mod limits;
 mod room;
 mod socket;
 use axum::{
@@ -26,18 +29,52 @@ use tower_http::{cors::CorsLayer, set_header::SetResponseHeaderLayer as Header};
 const TTL: Duration = Duration::from_secs(1800);
 const CONTROL: usize = 4096;
 const BINARY: usize = 48 * 1024;
-const MAX_ROOMS: usize = 4096;
+const MAX_IPS: usize = 16384;
 type Address = mpsc::Sender<room::Command>;
 type App = Arc<Service>;
 struct Service {
+    limits: limits::Limits,
+    egress: limits::Egress,
     origin: HeaderValue,
-    index: String,
+    index: Option<String>,
+    connections: Quota,
+    waiting: Quota,
     proxy: Option<(IpAddr, usize)>,
     registry: Mutex<Registry>,
     sockets: Arc<Semaphore>,
     budget: Arc<Semaphore>,
     start: Instant,
     unix: u64,
+}
+#[derive(Default)]
+struct Quota(Arc<Mutex<HashMap<IpAddr, usize>>>);
+struct Slot {
+    counts: Arc<Mutex<HashMap<IpAddr, usize>>>,
+    ip: IpAddr,
+}
+impl Quota {
+    fn take(&self, ip: IpAddr, max: usize) -> Result<Slot, StatusCode> {
+        let mut counts = self.0.lock().unwrap();
+        let count = counts.entry(ip).or_default();
+        if *count >= max {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        *count += 1;
+        Ok(Slot {
+            counts: self.0.clone(),
+            ip,
+        })
+    }
+}
+impl Drop for Slot {
+    fn drop(&mut self) {
+        let mut counts = self.counts.lock().unwrap();
+        let count = counts.get_mut(&self.ip).unwrap();
+        *count -= 1;
+        if *count == 0 {
+            counts.remove(&self.ip);
+        }
+    }
 }
 #[derive(Default)]
 struct Registry {
@@ -47,6 +84,13 @@ struct Registry {
     created: HashMap<IpAddr, Counter>,
     failures: HashMap<IpAddr, Counter>,
     global: Counter,
+}
+impl Registry {
+    fn prune_rates(&mut self) -> (usize, usize) {
+        self.failures.retain(|_, counter| counter.fresh());
+        self.created.retain(|_, counter| counter.fresh());
+        (self.created.len(), self.failures.len())
+    }
 }
 #[derive(Default)]
 struct Counter {
@@ -68,7 +112,7 @@ impl Counter {
     }
 }
 fn allow_ip(map: &mut HashMap<IpAddr, Counter>, ip: IpAddr, max: usize) -> bool {
-    if map.len() >= 16384 && !map.contains_key(&ip) {
+    if map.len() >= MAX_IPS && !map.contains_key(&ip) {
         return false;
     }
     map.entry(ip).or_default().allow(max)
@@ -80,14 +124,23 @@ fn token() -> String {
     URL.encode(rand::random::<[u8; 32]>())
 }
 impl Service {
-    fn new(origin: HeaderValue, index: String, proxy: Option<(IpAddr, usize)>) -> App {
+    fn new(
+        origin: HeaderValue,
+        index: Option<String>,
+        proxy: Option<(IpAddr, usize)>,
+        limits: limits::Limits,
+    ) -> App {
         Arc::new(Self {
             origin,
             index,
+            connections: Quota::default(),
+            waiting: Quota::default(),
             proxy,
             registry: Mutex::default(),
-            sockets: Arc::new(Semaphore::new(2048)),
-            budget: Arc::new(Semaphore::new(128 * 1024 * 1024)),
+            sockets: Arc::new(Semaphore::new(limits.sockets)),
+            budget: Arc::new(Semaphore::new(limits.buffer_mib * 1024 * 1024)),
+            egress: limits::Egress::new(&limits),
+            limits,
             start: Instant::now(),
             unix: SystemTime::now()
                 .duration_since(UNIX_EPOCH)
@@ -144,10 +197,16 @@ async fn create(
     let verifier = decode::<32>(&body.map_err(|_| StatusCode::BAD_REQUEST)?.join_verifier)
         .ok_or(StatusCode::BAD_REQUEST)?;
     let mut registry = app.registry.lock().unwrap();
-    if registry.rooms.len() >= MAX_ROOMS
-        || !allow_ip(&mut registry.created, ip, 10)
-        || !registry.global.allow(600)
-    {
+    let (per_ip, global) = match app.egress.policy().level {
+        adaptive::Level::Overloaded => return Err(StatusCode::TOO_MANY_REQUESTS),
+        adaptive::Level::Busy => (5, 300),
+        _ => (10, 600),
+    };
+    if registry.rooms.len() >= app.limits.rooms || !allow_ip(&mut registry.created, ip, per_ip) {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let waiting = app.waiting.take(ip, app.limits.waiting)?;
+    if !registry.global.allow(global) {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
     let now = Instant::now();
@@ -165,6 +224,7 @@ async fn create(
         invite.clone(),
         verifier,
         now + TTL,
+        waiting,
     );
     tokio::spawn(room.run(rx));
     Ok(Json(
@@ -197,14 +257,33 @@ async fn invitation(
     if method == Method::HEAD {
         return StatusCode::OK.into_response();
     }
-    match tokio::fs::read(&app.index).await {
+    let Some(path) = &app.index else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match tokio::fs::read(path).await {
         Ok(bytes) => Html(bytes).into_response(),
         Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
+    let (monitor, hardware) = hardware::Monitor::detect();
+    let limits = limits::Limits::for_host(hardware, |key| {
+        env::var_os(key).map(|v| v.to_string_lossy().into_owned())
+    })
+    .unwrap_or_else(|err| panic!("Invalid relay configuration: {err}"));
+    eprintln!(
+        "Relay {hardware:?} public={} Mbps {limits:?}",
+        limits.public_mbps
+    );
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(limits.workers)
+        .enable_all()
+        .build()
+        .expect("failed to start Tokio")
+        .block_on(serve(limits, monitor));
+}
+async fn serve(limits: limits::Limits, monitor: hardware::Monitor) {
     let addr = env::var("RELAY_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
     let origin = env::var("FRONTEND_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
     assert!(
@@ -212,10 +291,10 @@ async fn main() {
             || origin.starts_with("http://localhost:")
             || origin.starts_with("http://127.0.0.1:")
     );
-    let index = format!(
-        "{}/index.html",
-        env::var("WEB_DIST").unwrap_or_else(|_| "../web/dist".into())
-    );
+    let index = env::var("WEB_DIST")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .map(|dir| format!("{dir}/index.html"));
     let proxy = env::var("TRUSTED_PROXY").ok().map(|ip| {
         let hops = env::var("PROXY_HOPS")
             .unwrap_or_else(|_| "1".into())
@@ -224,14 +303,19 @@ async fn main() {
         assert!(hops > 0);
         (ip.parse().expect("invalid TRUSTED_PROXY"), hops)
     });
-    let app = Service::new(origin.parse().unwrap(), index, proxy);
+    let app = Service::new(origin.parse().unwrap(), index, proxy, limits);
+    adaptive::start(app.clone(), monitor);
     let service = app.clone();
     tokio::spawn(async move {
         loop {
-            tokio::time::sleep(Duration::from_secs(60)).await;
-            let mut reg = service.registry.lock().unwrap();
-            reg.failures.retain(|_, counter| counter.fresh());
-            reg.created.retain(|_, counter| counter.fresh());
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let usage = service.registry.lock().unwrap().prune_rates();
+            if usage.0.max(usage.1) >= MAX_IPS * 9 / 10 {
+                eprintln!(
+                    "IP rate tables near capacity: created={} failures={} limit={MAX_IPS}",
+                    usage.0, usage.1
+                );
+            }
         }
     });
     let listener = tokio::net::TcpListener::bind(addr)
@@ -252,6 +336,7 @@ fn router(app: App) -> Router {
         "require-trusted-types-for 'script'; trusted-types vue room-worker"
     );
     Router::new()
+        .route("/v1/limits", get(limits::client))
         .route("/v1/rooms", post(create))
         .route("/r/{invite}", get(invitation))
         .route("/v1/ws", get(socket::upgrade))

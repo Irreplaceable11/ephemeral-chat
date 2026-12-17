@@ -24,6 +24,7 @@ export type Phase =
   | "active"
   | "offline";
 export type RoomEvent =
+  | { type: "LIMITS"; limits: import("./limits").Limits }
   | {
       type: "STATUS";
       phase: Phase;
@@ -31,6 +32,7 @@ export type RoomEvent =
       graceMs?: number;
     }
   | { type: "INVITE"; url: string }
+  | { type: "SAFETY_CODE"; code: string }
   | { type: "CHECKING" | "REVALIDATED" }
   | { type: "TEXT"; id: string; text: string; mine: boolean }
   | { type: "SENT" | "RECEIVED"; id: string }
@@ -45,6 +47,8 @@ export type RoomEvent =
         | "manual"
         | "ttl"
         | "disconnect"
+        | "limited"
+        | "configuration"
         | "protocol"
         | "gone"
         | "unsupported"

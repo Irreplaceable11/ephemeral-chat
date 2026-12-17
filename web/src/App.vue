@@ -20,6 +20,7 @@ import {
 } from "lucide-vue-next";
 import QRCode from "qrcode";
 import Conversation from "./components/Conversation.vue";
+import SafetyCode from "./components/SafetyCode.vue";
 import Landing from "./components/Landing.vue";
 import ThemePicker from "./components/ThemePicker.vue";
 import Sheet from "./components/Sheet.vue";
@@ -33,6 +34,8 @@ const {
   ending,
   link,
   epoch,
+  safetyCode,
+  limits,
   masked,
   notice,
   seconds,
@@ -211,6 +214,7 @@ async function showQr() {
         <p><Users /> 仅限两人</p>
         <p><LockKeyhole />端到端加密</p>
         <p><Clock3 />{{ epoch ? "会话" : "邀请" }}有效期 30 分钟</p>
+        <SafetyCode v-if="active && safetyCode" :code="safetyCode" />
         <hr />
         <small
           >{{
@@ -218,7 +222,8 @@ async function showQr() {
           }}刷新或关闭网页将丢失会话。</small
         >
         <small v-if="active"
-          >可拖放文件或粘贴图片。图片上限 10 MiB，文件上限 25 MiB。</small
+          >可拖放文件或粘贴图片。压缩后图片上限
+          {{ limits.imageMiB }} MiB，文件上限 {{ limits.fileMiB }} MiB。</small
         >
         <label v-if="supported" class="wake"
           ><Sun />保持屏幕常亮<input v-model="enabled" type="checkbox"
@@ -313,6 +318,7 @@ async function showQr() {
       <p>只让受邀人扫码，二维码包含完整邀请链接。</p>
     </Sheet>
     <Sheet v-else-if="modal === 'details'" title="会话详情" @close="modal = ''">
+      <SafetyCode v-if="active && safetyCode" :code="safetyCode" />
       <p>
         {{ title }}
       </p>
@@ -320,6 +326,10 @@ async function showQr() {
         ><Sun />保持屏幕常亮<input v-model="enabled" type="checkbox"
       /></label>
       <p>关闭或刷新本页将丢失会话。</p>
+      <p>
+        压缩后图片上限 {{ limits.imageMiB }} MiB，文件上限
+        {{ limits.fileMiB }} MiB。
+      </p>
     </Sheet>
     <Sheet v-else-if="modal === 'help'" title="使用说明" @close="modal = ''">
       <h3>01　分享邀请</h3>

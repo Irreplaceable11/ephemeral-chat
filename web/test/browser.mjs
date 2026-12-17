@@ -124,11 +124,27 @@ try {
   await click(b, "加入聊天");
   await a.locator("textarea").waitFor();
   assert.equal(await b.locator("textarea:visible").count(), 0);
+  assert.equal(await b.locator("aside code").count(), 0);
   await worker.evaluate(() => self.releaseReady());
   await b.locator("textarea").waitFor();
+  assert.equal(await a.locator("aside code").isVisible(), false);
+  await a.locator("aside summary").click();
+  const code = await a.locator("aside code").innerText();
+  assert.match(code, /^[A-F0-9]{4}( [A-F0-9]{4}){7}$/);
+  await click(b, "会话详情");
+  await b.locator("dialog summary").click();
+  assert.equal(await b.locator("dialog code").innerText(), code);
+  await click(b, "关闭");
+  const oversized = "\u0001".repeat(8192);
+  await a.locator("textarea").fill(oversized);
+  await a.locator("textarea").press("Enter");
+  await visible(a, "消息过长，请分条发送");
+  assert.equal(await a.locator("textarea").inputValue(), oversized);
+  await a.locator("textarea").fill("");
   for (const p of [a, b]) {
     assert.equal(await button(p, "一致").count(), 0);
-    assert.equal(await p.getByText(/安全码|已核对/).count(), 0);
+    assert.equal(await p.getByText(/已核对/).count(), 0);
+    assert.equal(await p.locator("aside code").textContent(), code);
   }
   assert.equal((await a.request.get(url.split("#")[0])).status(), 410);
   const gone = await browser.newPage();
@@ -206,6 +222,22 @@ try {
     );
   }
   console.log("PASS text, receipts and viewport widths");
+  const limits = await (await a.request.get(origin + "/v1/limits")).json();
+  assert.ok(
+    (await a.locator("aside").innerText()).includes(
+      `文件上限 ${limits.fileMiB} MiB`,
+    ),
+  );
+  const oversizedFile = a.waitForEvent("filechooser");
+  await click(a, "选择文件");
+  await (
+    await oversizedFile
+  ).setFiles({
+    name: "too-big.bin",
+    mimeType: "application/octet-stream",
+    buffer: Buffer.alloc(limits.fileMiB * 1048576 + 1),
+  });
+  await visible(a, `请选择不超过 ${limits.fileMiB} MiB 的非空文件`);
   const chooser = a.waitForEvent("filechooser");
   await click(a, "选择文件");
   const bytes = Buffer.alloc(65537, 89);
@@ -249,6 +281,60 @@ try {
   );
   await a.keyboard.press("Escape");
   console.log("PASS PNG re-encoding, transfer and preview");
+  // A deterministic high-entropy image with one fully transparent corner.
+  const large = await b.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1200;
+    canvas.height = 900;
+    const ctx = canvas.getContext("2d");
+    const pixels = ctx.createImageData(1200, 900);
+    let seed = 37;
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      pixels.data[i] = seed >>> 24;
+      pixels.data[i + 1] = (seed >>> 16) & 255;
+      pixels.data[i + 2] = (seed >>> 8) & 255;
+      pixels.data[i + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    ctx.clearRect(0, 0, 80, 80);
+    return canvas.toDataURL().split(",")[1];
+  });
+  const original = Buffer.from(large, "base64");
+  const largePicker = b.waitForEvent("filechooser");
+  await click(b, "选择图片");
+  await (
+    await largePicker
+  ).setFiles({ name: "large.png", mimeType: "image/png", buffer: original });
+  await button(b, "发送图片").waitFor();
+  const dialog = b.locator("dialog[open]");
+  const info = await dialog.innerText();
+  const match = info.match(/([\d.]+) (B|KiB|MiB)\b/);
+  assert.ok(match, info);
+  const sizeKiB =
+    Number(match[1]) * { B: 1 / 1024, KiB: 1, MiB: 1024 }[match[2]];
+  assert.ok(
+    sizeKiB <= limits.imageMiB * 1024 && sizeKiB < original.length / 1024,
+  );
+  if (limits.targetKiB === 400) assert.ok(sizeKiB <= 400);
+  assert.equal(
+    await b.evaluate(
+      () =>
+        document
+          .querySelector("dialog[open] canvas")
+          .getContext("2d")
+          .getImageData(0, 0, 1, 1).data[3],
+    ),
+    0,
+  );
+  await b.keyboard.press("Escape");
+  console.log(
+    "PASS image compression and transparency",
+    Math.round(original.length / 1024),
+    "KiB ->",
+    sizeKiB,
+    "KiB",
+  );
   await holdReceipt(b);
   await a.locator("textarea").fill("断线前未确认");
   await click(a, "发送");
@@ -266,6 +352,8 @@ try {
   }
   assert.equal(await messageStatus(a, "断线前未确认").innerText(), "状态未知");
   assert.equal(await messageStatus(a, "后台消息").innerText(), "已送达");
+  for (const page of [a, b])
+    assert.equal(await page.locator("aside code").textContent(), code);
   assert.equal(await b.getByText("断线前未确认", { exact: true }).count(), 1);
   console.log("PASS missing receipt becomes unknown without resending");
   await a.locator("textarea").fill("续连成功");
@@ -276,6 +364,8 @@ try {
   await click(a, "结束并销毁");
   await visible(a, "本机已清理");
   await visible(b, "会话已结束");
+  for (const page of [a, b])
+    assert.equal(await page.locator("code").count(), 0);
   assert.equal(await b.locator("textarea").count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS destruction and CSP");

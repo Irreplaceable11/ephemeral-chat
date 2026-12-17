@@ -1,3 +1,4 @@
+import type { Limits } from "../limits";
 export const MiB = 1024 * 1024;
 const unsupported = "仅支持静态 JPEG、PNG 和 WebP，可改用普通文件发送";
 
@@ -113,51 +114,52 @@ export async function decode(file: Blob, valid: () => boolean) {
   return { bitmap, mime };
 }
 
-export async function encodeImage(file: File, valid: () => boolean) {
+export async function encodeImage(
+  file: File,
+  valid: () => boolean,
+  limits: Limits,
+) {
   const { bitmap, mime } = await decode(file, valid);
   const canvas = document.createElement("canvas");
   const context = canvas.getContext("2d", { colorSpace: "srgb" });
-  let fallback = false;
+  const target = limits.targetKiB * 1024;
+  const max = limits.imageMiB * MiB;
+  let scale = Math.min(1, 2048 / Math.max(bitmap.width, bitmap.height));
+  let best: Blob | undefined;
+  let type = mime;
   try {
     if (!context) throw Error(unsupported);
-    for (const [scale, quality] of [
-      [1, 0.85],
-      [0.8, 0.85],
-      [0.65, 0.8],
-      [0.5, 0.7],
-    ] as const) {
+    for (const quality of [0.86, 0.81, 0.76, 0.72, 0.68]) {
       if (!valid()) throw Error(unsupported);
       canvas.width = Math.max(1, Math.round(bitmap.width * scale));
       canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-      function render(type: string) {
-        if (fallback) {
-          context!.fillStyle = "white";
-          context!.fillRect(0, 0, canvas.width, canvas.height);
-        }
-        context!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        return new Promise<Blob | null>((resolve) =>
-          canvas.toBlob(resolve, type, quality),
-        );
-      }
-      let blob = await render(fallback ? "image/jpeg" : mime);
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, type, quality),
+      );
       if (
-        !fallback &&
-        mime === "image/webp" &&
-        blob?.type !== mime &&
-        valid()
-      ) {
-        fallback = true;
-        blob = await render("image/jpeg");
-      }
-      if (!blob || blob.type !== (fallback ? "image/jpeg" : mime))
+        !valid() ||
+        !blob?.size ||
+        !["image/png", "image/jpeg", "image/webp"].includes(blob.type)
+      )
         throw Error(unsupported);
-      if (blob.size <= 10 * MiB) {
-        const ext = blob.type === "image/jpeg" ? "jpg" : blob.type.slice(6);
-        const name = file.name.replace(/\.[^.]*$/, "") + "." + ext;
-        return { file: new File([blob], name, { type: blob.type }), fallback };
+      if (!best || blob.size < best.size) best = blob;
+      if (blob.size <= target) break;
+      // Keep small PNGs lossless. Try WebP at the same resolution before shrinking.
+      // Browsers without WebP encoding return PNG, which also preserves alpha.
+      if (type === "image/png") {
+        type = "image/webp";
+        continue;
       }
+      scale *= Math.max(0.55, Math.min(0.9, Math.sqrt(target / blob.size)));
     }
-    throw Error("图片处理后仍超过 10 MiB，请改用普通文件发送");
+    if (!best || best.size > max)
+      throw Error(
+        `图片处理后仍超过 ${limits.imageMiB} MiB，请改用普通文件发送`,
+      );
+    const ext = best.type === "image/jpeg" ? "jpg" : best.type.slice(6);
+    const name = file.name.replace(/\.[^.]*$/, "") + "." + ext;
+    return { file: new File([best], name, { type: best.type }) };
   } finally {
     bitmap.close();
     canvas.width = canvas.height = 0;

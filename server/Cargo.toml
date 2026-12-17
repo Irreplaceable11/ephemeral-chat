@@ -14,6 +14,7 @@ base64 = "0.22"
 rand = "0.9"
 sha2 = "0.10"
 subtle = "2"
+sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 tower-http = { version = "0.6", features = ["cors", "set-header"] }
 
 [dev-dependencies]

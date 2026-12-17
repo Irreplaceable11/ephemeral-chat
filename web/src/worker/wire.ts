@@ -33,6 +33,20 @@ export function record(type: number, payload: object) {
   data.set(bytes, 1);
   return data;
 }
+// A 16-byte base64url ID always occupies 22 unescaped ASCII bytes.
+export function textRecord(text: string, id = "A".repeat(22)) {
+  if (!text.trim() || utf8.encode(text).length > 8192) return;
+  const data = record(3, { id, text });
+  const max = 48 * 1024 - 66; // Ratchet::seal frame overhead
+  if (data.length > max) return;
+  // Trailing JSON whitespace keeps the original strict field set.
+  const padded = new Uint8Array(
+    Math.min(max, Math.ceil(data.length / 256) * 256),
+  );
+  padded.set(data);
+  padded.fill(0x20, data.length);
+  return padded;
+}
 // Control and business records have flat scalar fields only. Reject duplicate
 // keys (including escaped equivalents) before accepting JSON.parse's result.
 export function parse(raw: string) {

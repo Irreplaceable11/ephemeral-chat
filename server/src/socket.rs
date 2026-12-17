@@ -54,33 +54,53 @@ impl Request {
     }
 }
 pub struct Packet {
+    pub queued: Instant,
     pub message: Message,
     pub epoch: Option<u64>,
     pub permits: Option<(OwnedSemaphorePermit, OwnedSemaphorePermit)>,
     pub expires: Option<Instant>,
 }
 pub struct Link {
+    pub live_limits: bool,
     pub id: u64,
     pub tx: mpsc::Sender<Packet>,
+    controls: mpsc::Sender<Packet>,
     pub epoch: Arc<AtomicU64>,
     pub budget: Arc<Semaphore>,
 }
+pub struct Output {
+    controls: mpsc::Receiver<Packet>,
+    data: mpsc::Receiver<Packet>,
+}
+impl Output {
+    pub async fn recv(&mut self) -> Option<Packet> {
+        tokio::select! {
+            biased;
+            control = self.controls.recv() => control,
+            data = self.data.recv() => data,
+        }
+    }
+}
 impl Link {
-    pub fn new() -> (Self, mpsc::Receiver<Packet>) {
-        let (tx, rx) = mpsc::channel(192);
+    pub fn new() -> (Self, Output) {
+        let (tx, data) = mpsc::channel(176);
+        let (controls, rx) = mpsc::channel(32);
         (
             Self {
+                live_limits: false,
                 id: rand::random(),
                 tx,
+                controls,
                 epoch: Arc::default(),
                 budget: Arc::new(Semaphore::new(512 * 1024)),
             },
-            rx,
+            Output { controls: rx, data },
         )
     }
     pub fn control(&self, json: Value) -> bool {
-        self.tx
+        self.controls
             .try_send(Packet {
+                queued: Instant::now(),
                 message: Message::Text(json.to_string().into()),
                 epoch: None,
                 permits: None,
@@ -108,11 +128,14 @@ pub async fn upgrade(
         .clone()
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let slot = app.connections.take(ip, app.limits.per_ip)?;
     Ok(ws
+        .protocols(["room-limits-v1"])
         .max_message_size(BINARY)
         .max_frame_size(BINARY)
         .on_upgrade(move |socket| async move {
             let _permit = permit;
+            let _slot = slot;
             session(app, ip, socket).await;
         }))
 }
@@ -148,7 +171,8 @@ async fn session(app: App, ip: IpAddr, mut socket: WebSocket) {
         };
         return reject(&mut socket, code).await;
     };
-    let (link, mut output) = Link::new();
+    let (mut link, mut output) = Link::new();
+    link.live_limits = socket.protocol().is_some();
     let id = link.id;
     let epoch = link.epoch.clone();
     let (answer, result) = oneshot::channel();
@@ -169,13 +193,29 @@ async fn session(app: App, ip: IpAddr, mut socket: WebSocket) {
     }
     let (mut sink, mut source) = socket.split();
     let write = async {
-        while let Some(packet) = output.recv().await {
+        'write: while let Some(packet) = output.recv().await {
             let _permits = packet.permits;
-            if packet
-                .epoch
-                .is_some_and(|e| epoch.load(Ordering::Acquire) != e)
-            {
-                continue;
+            let mut size = 0;
+            if let (Some(e), Message::Binary(bytes)) = (packet.epoch, &packet.message) {
+                size = bytes.len();
+                let ready = app.egress.take(bytes.len());
+                tokio::pin!(ready);
+                // Never reorder ciphertext. Only relay control messages may pass it.
+                while epoch.load(Ordering::Acquire) == e {
+                    tokio::select! {
+                        biased;
+                        control = output.controls.recv() => {
+                            let Some(control) = control else { break 'write };
+                            if !matches!(timeout(Duration::from_secs(3), sink.send(control.message)).await, Ok(Ok(()))) {
+                                break 'write;
+                            }
+                        }
+                        _ = &mut ready => break,
+                    }
+                }
+                if epoch.load(Ordering::Acquire) != e {
+                    continue;
+                }
             }
             let mut deadline = Instant::now() + Duration::from_secs(3);
             if let Some(expires) = packet.expires {
@@ -188,6 +228,9 @@ async fn session(app: App, ip: IpAddr, mut socket: WebSocket) {
                 )
             {
                 break;
+            }
+            if size != 0 && app.limits.adaptive {
+                app.egress.traffic.sent(size, packet.queued.elapsed());
             }
         }
         let _ = timeout(Duration::from_secs(1), sink.close()).await;

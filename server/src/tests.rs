@@ -3,7 +3,7 @@ use axum::extract::ws::Message;
 use futures_util::{SinkExt, StreamExt};
 use room::Command;
 use sha2::{Digest, Sha256};
-use socket::{Link, Packet, Request};
+use socket::{Link, Request};
 use tokio::time::advance;
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -58,6 +58,37 @@ async fn websocket_roundtrip() {
         let record = Wire::Binary(vec![2, 1, 0, 0, 0, 0, 0, 0, 0, 1, 35].into());
         a.send(record.clone()).await.unwrap();
         assert_eq!(b.next().await.unwrap().unwrap(), record);
+        // An encrypted frame queue must not hold up relay probes for this socket.
+        let mut frame = vec![0; 32768];
+        frame[..2].copy_from_slice(&[2, 3]);
+        frame[9] = 1;
+        let started = Instant::now();
+        for i in 0..10 {
+            frame[10] = i;
+            a.send(Wire::Binary(frame.clone().into())).await.unwrap();
+        }
+        assert!(matches!(b.next().await.unwrap().unwrap(), Wire::Binary(bytes) if bytes[10] == 0));
+        b.send(text(json!({"type":"PING","probeId":probe})))
+            .await
+            .unwrap();
+        let mut next = 1;
+        let mut pong = false;
+        for _ in 0..10 {
+            match b.next().await.unwrap().unwrap() {
+                Wire::Binary(bytes) => {
+                    assert_eq!(bytes[10], next);
+                    next += 1;
+                }
+                Wire::Text(raw) => {
+                    assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["type"], "PONG");
+                    assert!(next < 10);
+                    pong = true;
+                }
+                _ => panic!("unexpected response"),
+            }
+        }
+        assert!(pong && next == 10);
+        assert!(started.elapsed() >= Duration::from_millis(635));
         b.send(text(json!({"type":"DESTROY"}))).await.unwrap();
         assert_eq!(receive(&mut a, "ENDED").await["reason"], "manual");
         assert_eq!(receive(&mut b, "ENDED").await["reason"], "manual");
@@ -68,6 +99,236 @@ async fn websocket_roundtrip() {
 }
 
 const ORIGIN: &str = "http://localhost:5173";
+
+#[test]
+fn reject_invalid_limits_and_honor_overrides() {
+    let load =
+        |name: &str, value: &str| limits::Limits::load(|k| (k == name).then(|| value.to_owned()));
+    for (key, value) in [
+        ("PUBLIC_BANDWIDTH_MBPS", "0"),
+        ("ADAPTIVE_LIMITS", "false"),
+        ("TOKIO_WORKER_THREADS", "0"),
+        ("MAX_ROOMS", "0"),
+        ("MAX_SOCKETS", "-1"),
+        ("MAX_FILE_MIB", "26"),
+        ("MAX_IMAGE_MIB", "11"),
+        ("IMAGE_TARGET_KIB", "2049"),
+        ("RELAY_BULK_KBPS", "4501"),
+        ("RELAY_BUFFER_MIB", "bad"),
+    ] {
+        assert!(load(key, value).is_err());
+    }
+    let cfg = load("RELAY_EGRESS_KBPS", "9000").unwrap();
+    assert_eq!(cfg.bulk_kbps, 7000);
+    assert_eq!(load("MAX_SOCKETS", "32").unwrap().sockets, 32);
+}
+
+#[test]
+fn bandwidth_profiles_and_explicit_pins() {
+    use adaptive::{Level, Policy};
+    for (mbps, file, image, target) in [
+        (5, 10, 2, 400),
+        (10, 15, 3, 600),
+        (20, 25, 5, 800),
+        (50, 25, 10, 1200),
+    ] {
+        let cfg =
+            limits::Limits::load(|k| (k == "PUBLIC_BANDWIDTH_MBPS").then(|| mbps.to_string()))
+                .unwrap();
+        assert_eq!((cfg.total_kbps, cfg.bulk_kbps), (mbps * 900, mbps * 700));
+        assert_eq!(
+            (cfg.file_mib, cfg.image_mib, cfg.target_kib),
+            (file, image, target)
+        );
+    }
+    let cfg = limits::Limits::load(|key| match key {
+        "IMAGE_TARGET_KIB" => Some("280".into()),
+        "RELAY_BULK_KBPS" => Some("2100".into()),
+        "ADAPTIVE_LIMITS" => Some("0".into()),
+        _ => None,
+    })
+    .unwrap();
+    assert!(!cfg.adaptive);
+    for level in [Level::Idle, Level::Busy, Level::Overloaded] {
+        let p = Policy::new(&cfg, level);
+        assert_eq!((p.bulk_kbps, p.target_kib), (2100, 280));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn overloaded_policy_preserves_room_and_recovers() {
+    use adaptive::{Level, Policy};
+    let f = Fixture::new().await;
+    let new_room = || {
+        create(
+            State(f.app.clone()),
+            ConnectInfo(SocketAddr::new(localhost(), 0)),
+            headers(),
+            Ok(Json(Create {
+                join_verifier: URL.encode([0; 32]),
+            })),
+        )
+    };
+    let mut a = f.bind().await;
+    a.event("BOUND").await;
+    f.app
+        .egress
+        .set_policy(Policy::new(&f.app.limits, Level::Overloaded));
+    assert_eq!(new_room().await.unwrap_err(), StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(limits::client(State(f.app.clone())).await.0["paused"], true);
+    let mut b = f.join(7).await.unwrap();
+    b.event("PAIRED").await;
+    a.event("PAIRED").await;
+    advance(Duration::from_secs(5)).await;
+    let ping = a.event("PING").await;
+    assert!(ping.get("paused").is_none(), "legacy connection");
+    let update = b.event("PING").await;
+    assert_eq!(update["paused"], true);
+    assert_eq!(update["targetKiB"], 150);
+    assert_eq!(update["bulkKbps"], 1000);
+    f.app
+        .egress
+        .set_policy(Policy::new(&f.app.limits, Level::Normal));
+    advance(Duration::from_secs(5)).await;
+    let update = b.event("PING").await;
+    assert_eq!(update["paused"], false);
+    assert_eq!(update["bulkKbps"], 3500);
+    assert!(new_room().await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn ciphertext_limits_share_one_budget_across_connections() {
+    let app = Fixture::new().await.app;
+    let Json(config) = limits::client(State(app.clone())).await;
+    assert_eq!(
+        config,
+        json!({"fileMiB":10,"imageMiB":2,"targetKiB":400,"bulkKbps":3500,"paused":false})
+    );
+    let start = Instant::now();
+    let writer = || async {
+        for _ in 0..10 {
+            app.egress.take(32768).await;
+        }
+        start.elapsed()
+    };
+    let (a, b) = tokio::join!(writer(), writer());
+    let elapsed = a.max(b);
+    // Two concurrent streams share 437500 B/s with a single 48 KiB initial burst.
+    assert!((1385..=1400).contains(&elapsed.as_millis()), "{elapsed:?}");
+    assert!(a.abs_diff(b) < Duration::from_millis(200));
+    advance(Duration::from_secs(1)).await;
+    let start = Instant::now();
+    for _ in 0..300 {
+        app.egress.take(2048).await;
+    }
+    assert!((1004..=1015).contains(&start.elapsed().as_millis()));
+}
+
+#[tokio::test(start_paused = true)]
+async fn small_records_can_pass_saturated_bulk_traffic_on_another_socket() {
+    let app = Fixture::new().await.app;
+    app.egress.take(BINARY).await;
+    let start = Instant::now();
+    let (_, small) = tokio::join!(app.egress.take(BINARY), async {
+        app.egress.take(512).await;
+        start.elapsed()
+    });
+    assert!(small < Duration::from_millis(5));
+    assert!(start.elapsed() >= Duration::from_millis(112));
+}
+#[tokio::test]
+async fn connection_slots_release_on_close_and_auth_timeout() {
+    let f = Fixture::new().await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/v1/ws", listener.local_addr().unwrap());
+    let routes = router(f.app.clone()).into_make_service_with_connect_info::<SocketAddr>();
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let req = || {
+        let mut request = url.as_str().into_client_request().unwrap();
+        request
+            .headers_mut()
+            .insert(header::ORIGIN, ORIGIN.parse().unwrap());
+        request
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let mut slots = Vec::new();
+        for _ in 0..f.app.limits.per_ip {
+            slots.push(connect_async(req()).await.unwrap().0);
+        }
+        let Err(tokio_tungstenite::tungstenite::Error::Http(response)) = connect_async(req()).await
+        else {
+            panic!("expected a rejected upgrade");
+        };
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        drop(slots.pop());
+        while f.app.connections.0.lock().unwrap().get(&localhost()) == Some(&f.app.limits.per_ip) {
+            tokio::task::yield_now().await;
+        }
+        let (mut idle, _) = connect_async(req()).await.unwrap();
+        drop(slots);
+        let started = Instant::now();
+        assert_eq!(receive(&mut idle, "ERROR").await["code"], "PROTOCOL");
+        assert!(started.elapsed() >= Duration::from_secs(4));
+        while f.app.sockets.available_permits() != f.app.limits.sockets {
+            tokio::task::yield_now().await;
+        }
+        assert!(f.app.connections.0.lock().unwrap().is_empty());
+    })
+    .await
+    .unwrap();
+    server.abort();
+}
+
+#[tokio::test(start_paused = true)]
+async fn rate_tables_keep_live_limits_and_reclaim_expired_entries() {
+    let mut registry = Registry::default();
+    for n in 0..MAX_IPS as u32 {
+        let ip = IpAddr::V4(n.into());
+        assert!(allow_ip(&mut registry.created, ip, 1));
+    }
+    assert!(!allow_ip(&mut registry.created, localhost(), 1));
+    advance(Duration::from_secs(59)).await;
+    assert!(allow_ip(&mut registry.failures, localhost(), 1));
+    assert_eq!(registry.prune_rates(), (MAX_IPS, 1));
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(registry.prune_rates(), (0, 1));
+    assert!(allow_ip(&mut registry.created, localhost(), 1));
+    assert!(!allow_ip(&mut registry.failures, localhost(), 1));
+}
+#[tokio::test(start_paused = true)]
+async fn waiting_limits_and_html_opt_in() {
+    let f = Fixture::new().await;
+    assert_eq!(f.invite_status().await, StatusCode::OK);
+    let response = invitation(State(f.app.clone()), Path(f.field("invite")), Method::GET).await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let create_one = || {
+        create(
+            State(f.app.clone()),
+            ConnectInfo(SocketAddr::new(localhost(), 0)),
+            headers(),
+            Ok(Json(Create {
+                join_verifier: URL.encode([0; 32]),
+            })),
+        )
+    };
+    for i in 1..f.app.limits.waiting {
+        if i % 10 == 0 {
+            advance(Duration::from_secs(61)).await;
+        }
+        let _ = create_one().await.unwrap();
+    }
+    advance(Duration::from_secs(61)).await;
+    assert_eq!(
+        create_one().await.unwrap_err(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let _a = f.bind().await;
+    let _b = f.join(7).await.unwrap();
+    let _ = create_one().await.unwrap();
+    advance(TTL + Duration::from_secs(1)).await;
+    tokio::task::yield_now().await;
+    assert!(f.app.waiting.0.lock().unwrap().is_empty());
+}
 fn localhost() -> IpAddr {
     "127.0.0.1".parse().unwrap()
 }
@@ -83,7 +344,7 @@ struct Fixture {
 }
 struct Client {
     id: u64,
-    output: mpsc::Receiver<Packet>,
+    output: socket::Output,
 }
 impl Client {
     async fn event(&mut self, event: &str) -> Value {
@@ -98,7 +359,12 @@ impl Client {
 }
 impl Fixture {
     async fn new() -> Self {
-        let app = Service::new(ORIGIN.parse().unwrap(), String::new(), None);
+        let app = Service::new(
+            ORIGIN.parse().unwrap(),
+            None,
+            None,
+            limits::Limits::load(|_| None).unwrap(),
+        );
         let body = Create {
             join_verifier: URL.encode(Sha256::digest([7; 32])),
         };
@@ -114,7 +380,9 @@ impl Fixture {
         Self { app, tx, info }
     }
     async fn attach(&self, request: Request) -> Result<Client, &'static str> {
-        let (link, output) = Link::new();
+        let (mut link, output) = Link::new();
+        // Exercise both a legacy creator and a guest supporting live updates.
+        link.live_limits = matches!(request, Request::Join { .. });
         let id = link.id;
         let (answer, result) = oneshot::channel();
         self.tx
@@ -325,8 +593,9 @@ fn strict_control_fields_and_trusted_forwarding() {
     );
     let app = Service::new(
         ORIGIN.parse().unwrap(),
-        String::new(),
+        None,
         Some((localhost(), 2)),
+        limits::Limits::load(|_| None).unwrap(),
     );
     assert_eq!(
         app.client(&h, localhost()).unwrap().to_string(),
