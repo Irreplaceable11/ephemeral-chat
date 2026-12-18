@@ -540,7 +540,7 @@ function command(cmd: Request) {
     const id = encode(random(16));
     const data = typeof cmd.text === "string" && textRecord(cmd.text, id);
     if (!data || receipts.size >= 500)
-      return emit({ type: "ERROR", message: "消息过长或有太多未确认消息" });
+      return emit({ type: "ERROR", message: "queue" });
     receipts.add(id);
     emit({ type: "TEXT", id, text: cmd.text, mine: true });
     if (send(data)) emit({ type: "SENT", id });

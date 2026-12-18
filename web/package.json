@@ -1,7 +1,7 @@
 {
   "name": "ephemeral-chat",
   "private": true,
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -15,7 +15,8 @@
     "@noble/hashes": "2.5.0",
     "lucide-vue-next": "1.0.0",
     "qrcode": "1.5.4",
-    "vue": "3.5.47"
+    "vue": "3.5.47",
+    "vue-i18n": "11.5.2"
   },
   "devDependencies": {
     "@types/node": "24.19.5",

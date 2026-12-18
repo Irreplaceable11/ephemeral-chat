@@ -106,6 +106,10 @@ fn reject_invalid_limits_and_honor_overrides() {
         |name: &str, value: &str| limits::Limits::load(|k| (k == name).then(|| value.to_owned()));
     for (key, value) in [
         ("PUBLIC_BANDWIDTH_MBPS", "0"),
+        ("SERVER_MODE", "share"),
+        ("CPU_SHARE_PERCENT", "0"),
+        ("MEMORY_SHARE_PERCENT", "101"),
+        ("BANDWIDTH_SHARE_PERCENT", "0.5"),
         ("ADAPTIVE_LIMITS", "false"),
         ("TOKIO_WORKER_THREADS", "0"),
         ("MAX_ROOMS", "0"),
@@ -132,9 +136,12 @@ fn bandwidth_profiles_and_explicit_pins() {
         (20, 25, 5, 800),
         (50, 25, 10, 1200),
     ] {
-        let cfg =
-            limits::Limits::load(|k| (k == "PUBLIC_BANDWIDTH_MBPS").then(|| mbps.to_string()))
-                .unwrap();
+        let cfg = limits::Limits::load(|k| match k {
+            "SERVER_MODE" => Some("dedicated".into()),
+            "PUBLIC_BANDWIDTH_MBPS" => Some(mbps.to_string()),
+            _ => None,
+        })
+        .unwrap();
         assert_eq!((cfg.total_kbps, cfg.bulk_kbps), (mbps * 900, mbps * 700));
         assert_eq!(
             (cfg.file_mib, cfg.image_mib, cfg.target_kib),
@@ -185,20 +192,24 @@ async fn overloaded_policy_preserves_room_and_recovers() {
     let update = b.event("PING").await;
     assert_eq!(update["paused"], true);
     assert_eq!(update["targetKiB"], 150);
-    assert_eq!(update["bulkKbps"], 1000);
+    assert_eq!(update["bulkKbps"], 666);
     f.app
         .egress
         .set_policy(Policy::new(&f.app.limits, Level::Normal));
     advance(Duration::from_secs(5)).await;
     let update = b.event("PING").await;
     assert_eq!(update["paused"], false);
-    assert_eq!(update["bulkKbps"], 3500);
+    assert_eq!(update["bulkKbps"], 2333);
     assert!(new_room().await.is_ok());
 }
 
 #[tokio::test(start_paused = true)]
 async fn ciphertext_limits_share_one_budget_across_connections() {
-    let app = Fixture::new().await.app;
+    let app = Fixture::with_limits(
+        limits::Limits::load(|key| (key == "SERVER_MODE").then(|| "dedicated".into())).unwrap(),
+    )
+    .await
+    .app;
     let Json(config) = limits::client(State(app.clone())).await;
     assert_eq!(
         config,
@@ -359,12 +370,10 @@ impl Client {
 }
 impl Fixture {
     async fn new() -> Self {
-        let app = Service::new(
-            ORIGIN.parse().unwrap(),
-            None,
-            None,
-            limits::Limits::load(|_| None).unwrap(),
-        );
+        Self::with_limits(limits::Limits::load(|_| None).unwrap()).await
+    }
+    async fn with_limits(limits: limits::Limits) -> Self {
+        let app = Service::new(Some(ORIGIN.parse().unwrap()), None, None, false, limits);
         let body = Create {
             join_verifier: URL.encode(Sha256::digest([7; 32])),
         };
@@ -577,6 +586,95 @@ async fn slow_peer_disconnects_and_grace_expires() {
 }
 
 #[test]
+fn automatic_origin_uses_public_host_and_only_trusted_scheme() {
+    let app = Service::new(
+        None,
+        None,
+        Some((localhost(), 1)),
+        false,
+        limits::Limits::load(|_| None).unwrap(),
+    );
+    let direct: IpAddr = "127.0.0.2".parse().unwrap();
+    let mut h = headers();
+    h.insert(header::HOST, "localhost:5173".parse().unwrap());
+    assert_eq!(app.client(&h, direct), Ok(direct));
+    h.insert(header::HOST, "localhost:5174".parse().unwrap());
+    assert_eq!(app.client(&h, direct), Err(StatusCode::FORBIDDEN));
+    h.insert(header::HOST, "Chat.Example.org:443".parse().unwrap());
+    h.insert(header::ORIGIN, "https://chat.example.org".parse().unwrap());
+    h.insert("x-forwarded-for", "192.0.2.5".parse().unwrap());
+    assert_eq!(app.client(&h, localhost()), Err(StatusCode::FORBIDDEN));
+    h.insert("x-forwarded-proto", "https".parse().unwrap());
+    assert_eq!(app.client(&h, direct), Err(StatusCode::FORBIDDEN));
+    assert_eq!(
+        app.client(&h, localhost()),
+        Ok("192.0.2.5".parse().unwrap())
+    );
+    h.insert(header::HOST, "chat.example.org:8443".parse().unwrap());
+    assert_eq!(app.client(&h, localhost()), Err(StatusCode::FORBIDDEN));
+    h.insert(
+        header::ORIGIN,
+        "https://chat.example.org:8443".parse().unwrap(),
+    );
+    assert!(app.client(&h, localhost()).is_ok());
+    for (key, value) in [
+        ("origin", "null"),
+        ("host", "chat.example.org:8443"),
+        ("x-forwarded-proto", "https"),
+    ] {
+        let mut duplicate = h.clone();
+        duplicate.append(key, value.parse().unwrap());
+        assert_eq!(
+            app.client(&duplicate, localhost()),
+            Err(StatusCode::FORBIDDEN)
+        );
+    }
+    h.insert("x-forwarded-host", "other.example.org".parse().unwrap());
+    for origin in [
+        "null",
+        "https://other.example.org",
+        "http://chat.example.org:8443",
+        "https://chat.example.org:8443/path",
+        "https://chat.example.org.evil:8443",
+    ] {
+        h.insert(header::ORIGIN, origin.parse().unwrap());
+        assert_eq!(app.client(&h, localhost()), Err(StatusCode::FORBIDDEN));
+    }
+    h.remove(header::ORIGIN);
+    assert_eq!(app.client(&h, localhost()), Err(StatusCode::FORBIDDEN));
+}
+
+#[test]
+fn explicit_origin_is_a_single_override_not_an_extra_origin() {
+    for invalid in [
+        "",
+        "*",
+        "null",
+        "http://chat.example.org",
+        "https://site:bad",
+        "https://a@b",
+        "https://site/",
+        "https://site?x",
+        "https://site#x",
+        "https://site:70000",
+    ] {
+        assert!(origin::configured(invalid).is_none(), "{invalid}");
+    }
+    let pinned = origin::configured("https://CHAT.example.org:443").unwrap();
+    let mut h = headers();
+    h.insert(header::HOST, "localhost:5173".parse().unwrap());
+    assert!(!origin::allows(&h, Some(&pinned), false));
+    h.insert(header::ORIGIN, "https://chat.example.org".parse().unwrap());
+    assert!(origin::allows(&h, Some(&pinned), false));
+    h.append(header::ORIGIN, "https://chat.example.org".parse().unwrap());
+    assert!(!origin::allows(&h, Some(&pinned), false));
+    assert_eq!(
+        origin::configured("http://[::1]:5173").unwrap(),
+        "http://[::1]:5173"
+    );
+}
+
+#[test]
 fn strict_control_fields_and_trusted_forwarding() {
     for invalid in [
         r#"{"type":"DESTROY","message":"oops"}"#,
@@ -592,9 +690,10 @@ fn strict_control_fields_and_trusted_forwarding() {
         "1.2.3.4, 2001:db8::abc, 10.1.1.1".parse().unwrap(),
     );
     let app = Service::new(
-        ORIGIN.parse().unwrap(),
+        Some(ORIGIN.parse().unwrap()),
         None,
         Some((localhost(), 2)),
+        false,
         limits::Limits::load(|_| None).unwrap(),
     );
     assert_eq!(

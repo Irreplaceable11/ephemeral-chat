@@ -1,4 +1,6 @@
 import { computed, onUnmounted, ref } from "vue";
+import { i18n } from "../i18n";
+import type { MessageKey } from "../messages";
 import type { Command, Phase, Response, Request, Offer } from "../shared";
 import { usePageLifecycle, useWakeLock } from "./lifecycle";
 import { MiB } from "./images";
@@ -30,21 +32,10 @@ export type Entry = {
   mine: boolean;
   text?: string;
   bytes?: number;
-  status?: string;
+  status?: MessageKey | "";
   offer?: Offer;
   blob?: Blob;
-  divider?: string;
-};
-const reasons = {
-  manual: "会话已结束",
-  ttl: "房间已到期",
-  disconnect: "已超过重连时间",
-  limited: "请求已达上限，请稍后再试",
-  configuration: "暂时无法获取传输配置，请稍后再试",
-  protocol: "安全检查失败",
-  gone: "邀请已失效",
-  unsupported: "浏览器不支持此加密方式",
-  local: "本机已清理",
+  divider?: MessageKey;
 };
 export const bytes = (text: string) => new TextEncoder().encode(text).length;
 
@@ -58,7 +49,10 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const limits = ref(defaultLimits);
   const epoch = ref(0);
   const masked = ref(false);
-  const notice = ref("");
+  const alert = ref<{ key: MessageKey; params: Record<string, number> }>();
+  const notice = computed(() =>
+    alert.value ? i18n.global.t(alert.value.key, alert.value.params) : "",
+  );
   const seconds = ref(0);
   const grace = ref(0);
   const entries = ref<Entry[]>([]);
@@ -94,13 +88,13 @@ export function useRoom(invite: string, takeSecret: () => string) {
   let activeEpoch = 0;
   let paired = false;
   let secret = takeSecret();
-  if (invite && !secret) finish("邀请链接不完整");
+  if (invite && !secret) finish("incomplete");
 
-  function warn(text: string) {
+  function warn(key: MessageKey, params: Record<string, number> = {}) {
     if (dead) return;
-    notice.value = text;
+    alert.value = { key, params };
     clearTimeout(noticeTimer);
-    noticeTimer = window.setTimeout(() => (notice.value = ""), 4500);
+    noticeTimer = window.setTimeout(() => (alert.value = undefined), 4500);
   }
   function post(command: Command) {
     if (!worker || dead) return "";
@@ -113,7 +107,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     } satisfies Request);
     return requestId;
   }
-  function finish(reason = reasons.local, acknowledged = false) {
+  function finish(reason: MessageKey = "local", acknowledged = false) {
     if (dead) return;
     if (worker && !acknowledged) {
       const target = worker;
@@ -134,7 +128,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
     masked.value = true;
     ending.value = reason;
     phase.value = "ended";
-    secret = link.value = safetyCode.value = notice.value = "";
+    secret = link.value = safetyCode.value = "";
+    alert.value = undefined;
     transfer.value = undefined;
     entries.value = [];
     masked.value = false;
@@ -145,15 +140,12 @@ export function useRoom(invite: string, takeSecret: () => string) {
     const prior = seconds.value;
     seconds.value = Math.max(0, Math.ceil((deadline - now) / 1000));
     grace.value = Math.max(0, Math.ceil((limit - now) / 1000));
-    if (deadline && !seconds.value) return finish(reasons.ttl);
+    if (deadline && !seconds.value) return finish("ttl");
     for (const threshold of [300, 60]) {
       if (prior > threshold && seconds.value <= threshold)
-        warn(
-          (paired ? "会话" : "邀请") +
-            "还剩 " +
-            Math.ceil(seconds.value / 60) +
-            " 分钟",
-        );
+        warn(paired ? "chatMinutes" : "inviteMinutes", {
+          count: Math.ceil(seconds.value / 60),
+        });
     }
   }
   function valid() {
@@ -163,8 +155,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
   function invalidate() {
     transfer.value = undefined;
     for (const item of entries.value)
-      if (item.status === "正在发送" || item.status === "已发送")
-        item.status = "状态未知";
+      if (item.status === "sending" || item.status === "sent")
+        item.status = "unknown";
   }
   function append(entry: Entry) {
     // Keep retained files accessible for release. Bound small files as well as bytes.
@@ -188,7 +180,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     }
     switch (e.type) {
       case "ENDED":
-        return finish(reasons[e.reason], true);
+        return finish(e.reason, true);
       case "ERROR":
         return warn(e.message);
       case "CHECKING":
@@ -220,7 +212,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
             append({
               id: "epoch-" + e.epoch,
               mine: false,
-              divider: "已恢复加密连接",
+              divider: "restored",
             });
           activeEpoch = e.epoch;
         }
@@ -243,7 +235,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
           mine: e.mine,
           text: e.text,
           bytes: bytes(e.text),
-          status: e.mine ? "正在发送" : "",
+          status: e.mine ? "sending" : "",
         });
         break;
       }
@@ -252,8 +244,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
         const item = entries.value.find(
           (t) => t.id === e.id && t.mine && t.text !== undefined,
         );
-        if (item && e.type === "RECEIVED") item.status = "已送达";
-        else if (item?.status === "正在发送") item.status = "已发送";
+        if (item && e.type === "RECEIVED") item.status = "delivered";
+        else if (item?.status === "sending") item.status = "sent";
         break;
       }
       case "OFFER":
@@ -270,18 +262,17 @@ export function useRoom(invite: string, takeSecret: () => string) {
         break;
       case "CANCELLED":
         if (transfer.value?.offer.id === e.id) transfer.value = undefined;
-        warn(e.reason || "传输已取消");
+        warn(e.reason || "cancelled");
         break;
       case "ATTACHMENT":
         transfer.value = undefined;
-        if (used.value + (e.blob?.size ?? 0) > 50 * MiB)
-          return warn("附件空间不足");
+        if (used.value + (e.blob?.size ?? 0) > 50 * MiB) return warn("noSpace");
         append({
           id: e.offer.id,
           mine: e.mine,
           offer: e.offer,
           blob: e.blob,
-          status: e.mine ? "已送达" : "已接收",
+          status: e.mine ? "delivered" : "received",
         });
     }
   }
@@ -291,13 +282,13 @@ export function useRoom(invite: string, takeSecret: () => string) {
     try {
       sessionId = crypto.randomUUID();
       worker = createWorker();
-      worker.onerror = worker.onmessageerror = () => finish("本页状态已丢失");
+      worker.onerror = worker.onmessageerror = () => finish("lost");
       worker.onmessage = receive;
       clock = window.setInterval(tick, 250);
       post(invite ? { type: "JOIN", invite, secret } : { type: "CREATE" });
       secret = "";
     } catch {
-      finish("无法启动加密会话，请使用支持 HTTPS 的浏览器");
+      finish("startFailed");
     }
   }
   function hide() {
@@ -316,7 +307,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
       masked.value = true;
       post({ type: "VISIBILITY", hidden: false });
       pending = post({ type: "CHECK_SESSION" });
-      checkingTimer = window.setTimeout(() => finish("本页状态已丢失"), 15000);
+      checkingTimer = window.setTimeout(() => finish("lost"), 15000);
     },
     () => finish(),
     () => post({ type: "NETWORK_HINT" }),

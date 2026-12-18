@@ -1,6 +1,6 @@
 # 片语 · 双人临时聊天
 
-简体中文 · [English](README.md) · [部署指南](#中转配置与部署) · [更新日志](CHANGELOG.md)
+简体中文 · [English](README.md) · [Release 部署](#使用-release-部署) · [配置参考](#中转配置与部署) · [更新日志](CHANGELOG.md)
 
 片语是一个无需注册的双人网页聊天室。创建一次性邀请后，两人可以交换端到端加密的文字、图片和文件。Vue 3 客户端在 Web Worker 中调用 Rust/WASM 处理加密，Rust 中转仅在进程内维护房间状态。中转重启后，原房间无法恢复。
 
@@ -8,9 +8,33 @@
 
 片语采用**混合后量子加密**。建立会话、断线重连和双棘轮换链时，客户端结合 X25519 和后量子密钥封装算法 ML-KEM-768 派生密钥。消息和附件使用 AES-256-GCM 加密。双方都需要更新客户端，旧版无法加入。详见[加密协议说明](crypto/README.md)。
 
+## 使用 Release 部署
+
+Linux x86-64 服务器推荐使用预编译包。包里已有中转程序和网页，无需安装 Node.js、npm、Rust 或 Cargo。以下示例由同机 Nginx 提供 HTTPS。
+
+**1. 下载并校验。** 从 [GitHub Releases](https://github.com/Irreplaceable11/ephemeral-chat/releases) 的同一版本下载 `ephemeral-chat-v…-linux-amd64.tar.gz` 和 `SHA256SUMS`，放在一个空目录里。不要选 GitHub 自动生成的 Source code。校验成功后解压到新目录。
+
+```bash
+sha256sum -c SHA256SUMS && tar -xzf ephemeral-chat-v*-linux-amd64.tar.gz
+cd ephemeral-chat
+cp -n relay.env.example relay.env
+```
+
+**2. 编辑一次，按文件启动。** 打开 `relay.env`，取消 `TRUSTED_PROXY=127.0.0.1` 前的注释，按实际出站带宽调整 `PUBLIC_BANDWIDTH_MBPS`（示例为 5）。同机 Nginx 示例默认从请求校验域名，保留 `FRONTEND_ORIGIN` 的注释即可。以后每次在解压目录运行同一条命令。
+
+```bash
+./ephemeral-relay --config relay.env
+```
+
+> **已发布的 v0.2.0** 尚不支持 `--config`，也未附带 Nginx 示例。使用该版本时，还要在 `relay.env` 中启用 `FRONTEND_ORIGIN` 并填写实际 HTTPS 来源，例如 `https://chat.example.org`。仅对自己检查过的可信文件，在 Bash 中用 `(set -a; . ./relay.env && exec ./ephemeral-relay)` 代替上面的启动命令。可从[仓库下载 Nginx 示例](https://github.com/Irreplaceable11/ephemeral-chat/blob/HEAD/server/nginx.conf.example)。
+
+**3. [配置 Nginx 并验证](#nginx-部署示例)。** 使用包内的 `nginx.conf.example`，把站点根目录指向解压后的 `web/`。只公开这个子目录，避免暴露配置和中转程序。
+
+升级时解压到新目录，保留自己的 `relay.env`，对照新模板检查变更。重启中转会结束现有会话。
+
 ## 本机试用
 
-准备 Node.js 24、npm、Rust 和 Cargo。仓库已包含浏览器使用的 WASM，只有修改密码模块时才需要按[构建说明](crypto/README.md)重新编译。在仓库根目录打开两个终端。
+以下步骤供从源码开发和预览时使用。准备 Node.js 24、npm、Rust 和 Cargo。仓库已包含浏览器使用的 WASM，只有修改密码模块时才需要按[构建说明](crypto/README.md)重新编译。在仓库根目录打开两个终端。
 
 **终端一**启动中转。
 
@@ -68,55 +92,130 @@ npm run preview
 
 ## 中转配置与部署
 
-### 快速配置
+### 先选部署方式
 
-资源配置通常只需填写分给这个中转进程的**公网出站带宽**。程序不会测速。以下命令在仓库根目录运行，示例域名要换成浏览器实际访问的来源。
+| 使用场景 | 需要填写什么 |
+| --- | --- |
+| 在本机用 Vite 试用 | 按[本机试用](#本机试用)运行即可，不用设置域名或代理。 |
+| 一台服务器，Nginx 提供 HTTPS，Rust 在同一台机器运行 | 在 Nginx 配域名。中转设置 `TRUSTED_PROXY=127.0.0.1`，再按购买的出站带宽设置 `PUBLIC_BANDWIDTH_MBPS`。 |
+| Nginx 和中转在不同容器或机器 | `127.0.0.1` 通常只指当前容器或机器。用私网地址连接，按中转实际看到的代理 IP 配置 `TRUSTED_PROXY`，限制其他来源访问中转端口。 |
+| 只允许一个指定网站 | 额外设置 `FRONTEND_ORIGIN=https://chat.example.org`。它会替代自动校验，其他域名即使同源也不放行。 |
 
-```bash
-PUBLIC_BANDWIDTH_MBPS=5 FRONTEND_ORIGIN=https://chat.example.org \
-  cargo run --release --locked --manifest-path server/Cargo.toml
+### Nginx 部署示例
+
+假设域名是 `chat.example.org`，DNS 已指向服务器，有可用的 TLS 证书，Nginx 直接接收用户请求，前面没有 CDN。访问路径是 **浏览器 → Nginx 的 443 端口 → 本机 Rust 的 8787 端口**。公网无需开放 8787。
+
+**1. 启动中转。** 按 [Release 部署](#使用-release-部署)启动后保持终端打开。长期运行可在 systemd 的 `ExecStart=` 中使用程序和配置文件的绝对路径，例如 `/srv/ephemeral-chat/ephemeral-relay --config /etc/pianyu/relay.env`。
+
+配置文件每行写一个 `KEY=value`，不加引号，注释单独一行以 `#` 开头。程序按**进程环境变量 → 配置文件 → 默认值**的顺序取值。不带 `--config` 时只读取环境变量和默认值，仍可用 systemd 的 `EnvironmentFile=` 或容器的 `--env-file`。相对路径以进程工作目录为准。配置变更需重启中转，无需重建网页。
+
+**2. 配置 Nginx。** 将包内的 `nginx.conf.example` 复制到 Nginx 的 `http {}` 内会加载的位置，例如 `/etc/nginx/conf.d/pianyu.conf`。替换所有 `chat.example.org`、证书路径和 `root`。示例假设解压在 `/srv` 下，Nginx 需能读取 `/srv/ephemeral-chat/web`。启用 `http_auth_request_module`，并在 `http {}` 中加载 `mime.types`。示例关闭了站点的访问和错误日志，以免记录邀请路径。
+
+自行构建时，仓库里的模板是 [server/relay.env.example](server/relay.env.example) 和 [server/nginx.conf.example](server/nginx.conf.example)，静态目录为 `web/dist/`。
+
+下面三行是完整配置中的关键部分。第一行保留外部域名和端口，第二行说明用户通过 HTTPS 访问，第三行用 Nginx 实际看到的用户 IP 覆盖来路不明的转发地址。
+
+```nginx
+proxy_set_header Host              $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For   $remote_addr;
 ```
 
-也可把[示例配置](server/relay.env.example)交给 systemd 的 `EnvironmentFile=` 或容器的 `--env-file`。程序只读进程环境，不会自动加载文件。相对路径以进程工作目录为准。更新配置需要重启中转，会结束已有会话，无需重新构建前端。
+**3. 检查并加载。** 在另一个终端运行，替换示例域名。
 
-**手动值优先**。未设置的项按硬件或带宽计算。单独设置 `RELAY_BULK_KBPS` 或 `IMAGE_TARGET_KIB` 会锁定对应值，其他调节仍有效。要保持所有启动值不变，设 `ADAPTIVE_LIMITS=0`。恢复自动值时删除对应变量，不能留空。启动日志显示识别结果和生效参数，资源参数越界时拒绝启动。
+```bash
+sudo nginx -t && sudo nginx -s reload
+curl -fsS https://chat.example.org/v1/limits
+bash verify-deployment.sh https://chat.example.org
+```
+
+看到 JSON 说明配置接口可达。再用两个浏览器窗口创建、加入房间并互发文字，确认 WebSocket 正常。若建房或连接返回 **403**，检查是否残留旧的 `FRONTEND_ORIGIN`，再检查代理 IP、外部协议、域名和端口。若不同用户很快一起遇到 **429**，检查他们是否被当成同一个代理 IP 计数。
 
 ### 监听、邀请与代理
 
 | 变量 | 默认值 | 用途 |
 | --- | --- | --- |
-| `RELAY_ADDR` | `127.0.0.1:8787` | 中转监听地址。修改后同步更新 [Vite 代理目标](web/vite.config.ts)。 |
-| `FRONTEND_ORIGIN` | `http://localhost:5173` | 允许的前端来源，需与浏览器地址的协议、主机和端口一致。 |
-| `WEB_DIST` | 未设置 | 有效邀请默认 HEAD 返回 200、GET 返回 404。显式指定目录才由中转返回其中的 `index.html`。 |
-| `DISABLE_CREATE` | 未设置 | 设为 `1` 暂停新建房间。 |
-| `TRUSTED_PROXY` | 未设置 | 仅当直连地址匹配该 IP 时才使用转发地址。 |
-| `PROXY_HOPS` | `1` | 从转发地址列表右侧起算的跳数，必须为正整数。 |
+| `RELAY_ADDR` | `127.0.0.1:8787` | Rust 在哪里接收连接。默认只有本机能连。改端口后也要改 Nginx 中两处 `proxy_pass`，本地开发还要改 [Vite 代理目标](web/vite.config.ts)。 |
+| `TRUSTED_PROXY` | 未设置 | 哪一台代理有权告诉中转用户的 IP 和外部协议。填直接连接 Rust 的代理 IP，不填域名、用户 IP 或端口。未设置时忽略转发头，按直连 IP 限流。 |
+| `PROXY_HOPS` | `1` | 从 `X-Forwarded-For` 最右边往左数，第几个地址用于限流。填正整数，只有直连方匹配 `TRUSTED_PROXY` 时才生效。 |
+| `FRONTEND_ORIGIN` | 自动同源 | 建房和 WebSocket 握手时，浏览器页面的协议、主机、端口须与对外入口一致。手动值只写一个来源，例如 `https://chat.example.org:8443`，不要加路径、末尾斜杠或 `*`。 |
+| `WEB_DIST` | 未设置 | 只有让 Rust 自己返回有效邀请的 `index.html` 时才填构建目录。使用上述 Nginx 示例时不要设置，由 Nginx 提供网页和静态资源。 |
+| `DISABLE_CREATE` | 未设置 | 设为 `1` 暂停建房，适合维护前使用。运行中的服务仍允许加入已有邀请。重启本身会清空房间。 |
+
+**怎样选 `PROXY_HOPS`？** 上面的 Nginx 只写入一个用户 IP，保留 `1` 即可。如果可信 CDN 和 Nginx 最终传来 `用户 IP, CDN IP`，填 `2` 才会取到用户 IP。只有确认每层都可信、不能绕过 CDN 且地址顺序固定时才这样设置。若 Nginx 已验证并只写入用户 IP，仍填 `1`。地址缺失或数量不足会返回 400。
+
+自动模式只从 `Host` 读取目标主机。HTTPS 入口需要可信代理写入 `X-Forwarded-Proto: https`。请让入口拒绝未知域名，别把浏览器的 `Origin` 复制成目标地址。明文 HTTP 仅允许 `localhost`、`127.0.0.1` 和 `[::1]`。手动指定来源只影响校验，不会改变网页连接的 API 地址。
 
 ### 容量与带宽
 
+多项服务共用一台机器时，保留默认的 **`shared`** 即可。只运行片语时，可选 `dedicated`。下面的比例用于估算容量和判断负载，不会提前占用这些资源。
+
+| 模式 | CPU 预算 | 内存预算 | 公网出站预算 | CPU / 内存繁忙阈值 | 过载阈值 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `shared` 共享（默认） | 50% | 25% | 60% | 65% | 80% |
+| `dedicated` 独占 | 90% | 75% | 90% | 80% | 95% |
+
+未设置系统配额时，2 核 4 GiB、5 Mbps 的共享服务器按 1 核、1 GiB 和 3000 kbps 规划，自动给出 512 个连接、512 个房间和 32 MiB 队列。换成 8 核 16 GiB、20 Mbps 时，预算随之增至 4 核、4 GiB 和 12000 kbps。1 Mbps 等于 1000 kbps，1 MiB 等于 1024 KiB。
+
+**优先级从高到低**：单项绝对值 → 手动百分比 → 已检测到的系统配额 → 模式默认比例。系统硬限制始终有效。
+
+- **容器按资源分别判断。** 在常规 Linux cgroup v2 挂载下，程序检查可见的上级配额。已分配 2 核、4 GiB 的容器直接按 2 核、4 GiB 计算。若只限制 CPU，内存继续按模式取比例。CPU 亲和性缩小可用核数时也按已分配处理。仅在容器内运行不会自动跳过比例。
+- **手动百分比可继续细分。** 例如 2 核容器设 `CPU_SHARE_PERCENT=50`，按 1 核规划。若平台隐藏了配额，可手动指定线程数、连接数和队列预算。启动日志中 `Hardware` 显示检测结果，`budget` 显示实际计算值。
+- **带宽单独配置。** 程序不测速。已为片语单独划出 3 Mbps 时，可设 `PUBLIC_BANDWIDTH_MBPS=3` 和 `BANDWIDTH_SHARE_PERCENT=100`，或直接填 `RELAY_EGRESS_KBPS=3000`，不会再乘一次比例。多个实例的预算需要自行分配。
+
+例如，以下设置在 8 核 16 GiB、20 Mbps 机器上按 4.8 核、约 6.4 GiB 和 14 Mbps 规划，再单独限制连接数：
+
+```dotenv
+SERVER_MODE=shared
+PUBLIC_BANDWIDTH_MBPS=20
+CPU_SHARE_PERCENT=60
+MEMORY_SHARE_PERCENT=40
+BANDWIDTH_SHARE_PERCENT=70
+MAX_SOCKETS=1500
+```
+
+设置 `RELAY_BULK_KBPS` 或 `IMAGE_TARGET_KIB` 会锁定对应值。设 `ADAPTIVE_LIMITS=0` 可关闭运行时调节，启动时仍按所选模式计算。恢复自动值时删除对应变量，不要填空字符串。升级旧配置时，请检查原有大帧限额是否超过新总额，例如 3500 kbps 高于共享模式下 5 Mbps 线路的 3000 kbps 默认总额，需删除覆盖项或明确调整总额。
+
 | 变量 | 默认值 | 含义及整数范围 |
 | --- | --- | --- |
-| `PUBLIC_BANDWIDTH_MBPS` | 5 | 分给本进程的出站带宽，1–1000 Mbps。多进程共享线路时请先分配预算。 |
+| `SERVER_MODE` | `shared` | 选择共享或独占模式，另一个可选值为 `dedicated`。 |
+| `PUBLIC_BANDWIDTH_MBPS` | 5 | 公网出站带宽，1–1000 Mbps。 |
+| `CPU_SHARE_PERCENT` | 按模式或配额 | 可用 CPU 的 1–100%，参与线程数、容量和负载计算。 |
+| `MEMORY_SHARE_PERCENT` | 按模式或配额 | 可用内存的 1–100%，参与容量、队列和负载计算。 |
+| `BANDWIDTH_SHARE_PERCENT` | 按模式 | 公网带宽的 1–100%，计算结果至少要有 128 kbps。 |
 | `ADAPTIVE_LIMITS` | 1 | 1 开启运行时调节，0 只在启动时计算一次。 |
-| `TOKIO_WORKER_THREADS` | 可用逻辑核数，最多 256 | Tokio 工作线程数，1–256。只改变线程数。 |
+| `TOKIO_WORKER_THREADS` | CPU 预算向上取整，1–256 | 处理网络任务的线程数，1–256。半核预算也会启动一个工作线程。 |
 | `MAX_SOCKETS` | 自动容量 | 同时打开的 WebSocket 数，含认证前连接，1–100000。 |
 | `MAX_ROOMS` | 自动容量 | 存活房间数，含等待配对房间，1–100000。 |
 | `MAX_SOCKETS_PER_IP` | 16 | 每个 IPv4 或 IPv6 /64 的连接上限，1–100000。 |
 | `MAX_WAITING_PER_IP` | 20 | 同一来源的待配对房间上限，1–100000。 |
-| `RELAY_BUFFER_MIB` | 自动容量除以 16，向下取整 | 二进制队列预算，1–1024 MiB，进程总内存会更高。 |
-| `RELAY_EGRESS_KBPS` | 公网带宽的 90% | 二进制出站总额，128–1000000 kbps。显式设置公网带宽时不得超过它。 |
+| `RELAY_BUFFER_MIB` | 自动容量除以 16，向下取整 | 所有连接暂存待发送数据共用的内存，1–1024 MiB。提高它不会加快网络，进程总内存会更高。 |
+| `RELAY_EGRESS_KBPS` | 公网带宽乘以带宽比例 | 二进制出站总额，128–1000000 kbps。显式设置公网带宽时不得超过它。 |
 | `RELAY_BULK_KBPS` | 正常档为总额的 7/9 | 超过 2048 字节的帧共享的子限额，128 kbps 至总额。 |
 | `MAX_FILE_MIB` | 按带宽 | 每个普通文件上限，1–25 MiB。 |
 | `MAX_IMAGE_MIB` | 按带宽 | 每张图片压缩后的硬上限，1–10 MiB。 |
-| `IMAGE_TARGET_KIB` | 按带宽和负载 | 图片压缩目标，至少 1 KiB，不得超过图片硬上限。 |
+| `IMAGE_TARGET_KIB` | 按带宽和负载 | 浏览器尽量把图片压到这个大小。超过目标仍可发送，但不能超过 `MAX_IMAGE_MIB`。至少 1 KiB。 |
 
-启动时取进程可用 CPU 和物理内存，在常规 Linux cgroup v2 挂载下还会检查可见的上级 CPU 和内存配额。自动容量取「可用核数 × 1024」与「内存 MiB × 1024 ÷ 1536」的较小整数，限制在 128–8192。2 核 4 GiB 对应 2048 个连接、2048 个房间和 128 MiB 队列。识别不到 CPU 或内存时分别回退到 1 核、2048 MiB。容量是初始预算，未保证并发性能。
+自动容量取 CPU 预算每核 1024 个连接与内存预算每连接 2 MiB（独占模式 1.5 MiB）两者的较小值，向下取整，限 2–8192。自动队列至少 1 MiB。识别不到 CPU 或内存时分别回退到 1 核、2048 MiB。实际并发仍需压测。附件档位按最终二进制出站总额选择。
 
-| 公网 Mbps | 1–9 | 10–19 | 20–49 | 50–1000 |
+| 出站预算 kbps | 128–8999 | 9000–17999 | 18000–44999 | ≥45000 |
 | --- | ---: | ---: | ---: | ---: |
 | 文件上限 MiB | 10 | 15 | 25 | 25 |
 | 图片上限 MiB | 2 | 3 | 5 | 10 |
 | 正常档图片目标 KiB | 400 | 600 | 800 | 1200 |
+
+### 给其他服务留出硬性保障
+
+CPU 和内存预算用于应用调节。若需要限制进程的 CPU 时间和内存总量，可在 systemd 服务中加入以下示例，或在 Docker 启动参数中使用 `--cpus=1 --memory=1g`。数值仅示范如何给片语分配 1 核、1 GiB，按机器实际情况调整。
+
+```ini
+[Service]
+CPUQuota=100%
+MemoryHigh=768M
+MemoryMax=1G
+```
+
+`CPUQuota=100%` 表示一个逻辑核的 CPU 时间。接近内存硬上限时进程可能被系统终止，所有房间随之结束。使用这些配额时通常无需再填 CPU 和内存百分比。
 
 ### 运行时调节
 
@@ -124,22 +223,26 @@ PUBLIC_BANDWIDTH_MBPS=5 FRONTEND_ORIGIN=https://chat.example.org \
 
 | 压力 | 大帧 kbps | 图片目标 KiB | 每分钟建房上限（每来源 / 全局） | 新附件 |
 | --- | ---: | ---: | --- | --- |
-| 空闲 | 4200 | 500 | 10 / 600 | 允许 |
-| 正常（启动） | 3500 | 400 | 10 / 600 | 允许 |
-| 繁忙 | 2500 | 250 | 5 / 300 | 降速 |
-| 过载 | 1000 | 150 | 暂停 | 暂停 |
+| 空闲 | 2800 | 500 | 10 / 600 | 允许 |
+| 正常（启动） | 2333 | 400 | 10 / 600 | 允许 |
+| 繁忙 | 1666 | 250 | 5 / 300 | 降速 |
+| 过载 | 666 | 150 | 暂停 | 暂停 |
 
 自动大帧速率依次为总额的 42/45、35/45、25/45、10/45，最低 128 kbps。图片目标为正常档的 125%、100%、62.5%、37.5%，受图片硬上限约束。调节不踢出用户，不主动中断已开始的传输。先更新中转，代理须支持 `GET /v1/limits` 和 WebSocket 子协议协商。新版页面通过心跳接收变化，旧客户端仍受服务端限速。
 
 可通过 `curl -fsS http://127.0.0.1:8787/v1/limits` 查看当前附件策略。`paused` 为真时新版客户端暂停新附件。运行日志只在档位变化时打印汇总负载。
 
-- **过载**：CPU、内存或队列占用达到 95%，或小帧平均发送延迟达到 1000 毫秒。
-- **繁忙**：上述任一占用达到 80%，连接占用达到 85%，二进制出站达到总额的 90%，或小帧平均延迟达到 250 毫秒。
+CPU 和内存分别取整机使用率、可见配额使用率和片语进程自身预算使用率中的最高值。内存按进程常驻内存计算。
+
+- **过载**：CPU 或内存达到对应模式的过载阈值，队列占用达到 95%，或小帧平均发送延迟达到 1000 毫秒。
+- **繁忙**：CPU 或内存达到对应模式的繁忙阈值，队列占用达到 80%，连接占用达到 85%，二进制出站达到总额的 90%，或小帧平均延迟达到 250 毫秒。
 - **空闲**：CPU、内存、队列、连接、出站分别低于 35%、65%、10%、30%、30%，且小帧平均延迟低于 50 毫秒。其余为正常。
 
 中转按密文长度调度，连接按请求顺序轮流取得发送额度，每个限额允许最多一帧（48 KiB）的突发。长文字可能计入大帧，小文件末块可能计入小帧。同一连接的密文仍然有序，心跳和会话控制可先行。附件总大小由两端浏览器检查。控制帧、TLS、静态资源等不在限额内，整机硬限速需在网络层设置。
 
-跨设备测试时，将 `web/dist` 部署到独立的 HTTPS 静态入口，分别管理前端与中转的发布凭证。
+### 其他反向代理与上线检查
+
+使用其他 HTTPS 入口时，分别管理前端与中转的发布凭证，并检查以下行为。
 
 1. 代理同源 `/v1/` 请求，允许 `/v1/ws` 升级为 WebSocket。代理应覆盖不可信的转发头。
 2. 对 `/r/{invite}` 先向中转发送 `HEAD`。有效时返回静态入口自己的 `index.html`，失效时返回 HTTP 410 和 `410.html`。中转不可用时返回 503。

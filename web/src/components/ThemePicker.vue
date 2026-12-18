@@ -1,11 +1,7 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watchEffect } from "vue";
 import { ChevronDown, Monitor, Moon, Sun } from "lucide-vue-next";
-const choices = {
-  system: { name: "跟随系统", icon: Monitor },
-  light: { name: "浅色", icon: Sun },
-  dark: { name: "深色", icon: Moon },
-};
+const choices = { system: Monitor, light: Sun, dark: Moon };
 const preference = ref<keyof typeof choices>("system");
 const media = window.matchMedia("(prefers-color-scheme: dark)");
 const systemDark = ref(media.matches);
@@ -24,13 +20,16 @@ watchEffect(() => {
 });
 </script>
 <template>
-  <label class="theme-picker" :title="'主题 · ' + choices[preference].name">
-    <component :is="choices[preference].icon" aria-hidden="true" />
-    <span aria-hidden="true">{{ choices[preference].name }}</span>
+  <label
+    class="picker theme-picker"
+    :title="$t('theme') + ' · ' + $t(preference)"
+  >
+    <component :is="choices[preference]" aria-hidden="true" />
+    <span aria-hidden="true">{{ $t(preference) }}</span>
     <ChevronDown aria-hidden="true" />
-    <select v-model="preference" aria-label="主题">
-      <option v-for="(choice, key) in choices" :key="key" :value="key">
-        {{ choice.name }}
+    <select v-model="preference" :aria-label="$t('theme')">
+      <option v-for="(_, key) in choices" :key="key" :value="key">
+        {{ $t(key) }}
       </option>
     </select>
   </label>

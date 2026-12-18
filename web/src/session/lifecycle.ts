@@ -49,7 +49,7 @@ export function usePageLifecycle(
 
 export function useWakeLock(
   allowed: Ref<boolean>,
-  warn: (message: string) => void,
+  warn: (message: "wakeFailed") => void,
 ) {
   const enabled = ref(false);
   const supported = !!navigator.wakeLock;
@@ -69,12 +69,12 @@ export function useWakeLock(
         handle.addEventListener(
           "release",
           () => {
-            if (current && !document.hidden) warn("未能保持常亮");
+            if (current && !document.hidden) warn("wakeFailed");
           },
           { once: true },
         );
       } catch {
-        if (current) warn("未能保持常亮");
+        if (current) warn("wakeFailed");
       }
     },
     { flush: "sync" },

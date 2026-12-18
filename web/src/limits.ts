@@ -2,7 +2,7 @@ export const defaultLimits = {
   fileMiB: 10,
   imageMiB: 2,
   targetKiB: 400,
-  bulkKbps: 3500,
+  bulkKbps: 2333,
   paused: false,
 };
 export type Limits = typeof defaultLimits;

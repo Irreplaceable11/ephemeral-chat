@@ -4,11 +4,9 @@ defineProps<{ code: string }>();
 
 <template>
   <details>
-    <summary>核对安全码（可选）</summary>
+    <summary>{{ $t("verify") }}</summary>
     <code>{{ code }}</code>
-    <small
-      >请通过电话或当面核对。若两边不同，请结束会话。重连后仍显示首次握手的安全码。</small
-    >
+    <small>{{ $t("verifyHint") }}</small>
   </details>
 </template>
 

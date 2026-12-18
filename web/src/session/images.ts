@@ -1,16 +1,14 @@
 import type { Limits } from "../limits";
 export const MiB = 1024 * 1024;
-const unsupported = "仅支持静态 JPEG、PNG 和 WebP，可改用普通文件发送";
+const unsupported = "unsupportedImage";
 
 function dimensions(w: number, h: number) {
-  if (!w || !h || w * h > 12_000_000)
-    throw Error("图片尺寸无效或超过 1200 万像素，可改用普通文件发送");
+  if (!w || !h || w * h > 12_000_000) throw Error("dimensions");
 }
 
 // Skip payloads by their declared lengths. Cache a bounded window even with large EXIF blocks.
 export async function inspectImage(file: Blob, valid: () => boolean) {
-  if (!file.size || file.size > 25 * MiB)
-    throw Error("请选择不超过 25 MiB 的非空文件");
+  if (!file.size || file.size > 25 * MiB) throw Error("size");
   let start = -1;
   let view = new DataView(new ArrayBuffer(0));
   async function read(offset: number, size: number) {
@@ -153,10 +151,7 @@ export async function encodeImage(
       }
       scale *= Math.max(0.55, Math.min(0.9, Math.sqrt(target / blob.size)));
     }
-    if (!best || best.size > max)
-      throw Error(
-        `图片处理后仍超过 ${limits.imageMiB} MiB，请改用普通文件发送`,
-      );
+    if (!best || best.size > max) throw Error("largeImage");
     const ext = best.type === "image/jpeg" ? "jpg" : best.type.slice(6);
     const name = file.name.replace(/\.[^.]*$/, "") + "." + ext;
     return { file: new File([best], name, { type: best.type }) };

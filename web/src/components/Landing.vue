@@ -14,26 +14,26 @@ defineEmits<{ start: [] }>();
     <div class="intro">
       <div class="eyebrow">PIANYU / PRIVATE CHAT</div>
       <h1>
-        <template v-if="joining">一次性邀请</template>
-        <template v-else>两个人，<br />聊一会儿</template><span>。</span>
+        <template v-if="joining">{{ $t("join") }}</template>
+        <template v-else
+          >{{ $t("headlineOne") }}{{ $i18n.locale === "en" ? " " : "" }}<br />{{
+            $t("headlineTwo")
+          }}</template
+        ><span>{{ $t("period") }}</span>
       </h1>
-      <p v-if="joining">
-        请先确认邀请来自你信任的人。<br />加入后最多聊 30 分钟，刷新即失效。
-      </p>
+      <p v-if="joining">{{ $t("trust") }}<br />{{ $t("joinHint") }}</p>
       <template v-else>
-        <p class="day-copy">分享一次性链接，开启一段私密对话。</p>
-        <p class="night-copy">
-          一个链接，只连接你和对方。<br />会话结束后，本页不留记录。
-        </p>
+        <p class="day-copy">{{ $t("dayCopy") }}</p>
+        <p class="night-copy">{{ $t("nightOne") }}<br />{{ $t("nightTwo") }}</p>
       </template>
       <button type="button" class="primary create" @click="$emit('start')">
-        {{ joining ? "加入聊天" : "创建临时聊天"
+        {{ $t(joining ? "joinChat" : "create")
         }}<ArrowRight aria-hidden="true" />
       </button>
       <div class="facts">
-        <span><ShieldCheck aria-hidden="true" />端到端加密</span>
-        <span><Users aria-hidden="true" />仅限两人</span>
-        <span><Clock aria-hidden="true" />30 分钟</span>
+        <span><ShieldCheck aria-hidden="true" />{{ $t("encrypted") }}</span>
+        <span><Users aria-hidden="true" />{{ $t("two") }}</span>
+        <span><Clock aria-hidden="true" />{{ $t("duration") }}</span>
       </div>
     </div>
   </section>
@@ -76,6 +76,9 @@ h1 {
   letter-spacing: -0.048em;
   text-indent: 0.65em;
   text-wrap: balance;
+}
+h1:lang(en) {
+  text-indent: 0;
 }
 h1 span,
 .facts svg {

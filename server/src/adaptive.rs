@@ -1,6 +1,6 @@
 use super::*;
 use hardware::Monitor;
-use limits::Limits;
+use limits::{Limits, Mode};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -81,11 +81,16 @@ struct Sample {
     delay_ms: u64,
 }
 impl Sample {
-    fn level(&self) -> Level {
-        let pressure = self.cpu.max(self.ram).max(self.queue);
-        if pressure >= 0.95 || self.delay_ms >= 1000 {
+    fn level(&self, mode: Mode) -> Level {
+        let (busy, overloaded) = match mode {
+            Mode::Shared => (0.65, 0.80),
+            Mode::Dedicated => (0.80, 0.95),
+        };
+        let pressure = self.cpu.max(self.ram);
+        if pressure >= overloaded || self.queue >= 0.95 || self.delay_ms >= 1000 {
             Level::Overloaded
-        } else if pressure >= 0.8
+        } else if pressure >= busy
+            || self.queue >= 0.8
             || self.connections >= 0.85
             || self.outgoing >= 0.9
             || self.delay_ms >= 250
@@ -157,7 +162,7 @@ pub fn start(app: App, mut monitor: Monitor) {
         let mut last = Instant::now();
         loop {
             std::thread::sleep(Duration::from_secs(5));
-            let (cpu, ram) = monitor.sample();
+            let (cpu, ram) = monitor.sample(Some(app.limits.budget));
             let (outgoing, delay_ms) = app
                 .egress
                 .traffic
@@ -173,7 +178,7 @@ pub fn start(app: App, mut monitor: Monitor) {
                 connections: 1.
                     - app.sockets.available_permits() as f64 / app.limits.sockets as f64,
             };
-            if let Some(level) = controller.observe(sample.level()) {
+            if let Some(level) = controller.observe(sample.level(app.limits.mode)) {
                 let policy = Policy::new(&app.limits, level);
                 app.egress.set_policy(policy);
                 eprintln!("Relay pressure {sample:.2?} -> {policy:?}");
@@ -185,6 +190,36 @@ pub fn start(app: App, mut monitor: Monitor) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_yields_earlier_without_changing_queue_thresholds() {
+        for (usage, shared, dedicated) in [
+            (0.65, Level::Busy, Level::Normal),
+            (0.80, Level::Overloaded, Level::Busy),
+            (0.95, Level::Overloaded, Level::Overloaded),
+        ] {
+            for sample in [
+                Sample {
+                    cpu: usage,
+                    ..Default::default()
+                },
+                Sample {
+                    ram: usage,
+                    ..Default::default()
+                },
+            ] {
+                assert_eq!(sample.level(Mode::Shared), shared);
+                assert_eq!(sample.level(Mode::Dedicated), dedicated);
+            }
+        }
+        assert_eq!(
+            Sample {
+                queue: 0.8,
+                ..Default::default()
+            }
+            .level(Mode::Shared),
+            Level::Busy
+        );
+    }
     #[test]
     fn sustained_pressure_and_stepwise_recovery() {
         use Level::*;
@@ -217,7 +252,7 @@ mod tests {
                 delay_ms: 300,
                 ..Default::default()
             }
-            .level(),
+            .level(Mode::Shared),
             Level::Busy
         );
         assert_eq!(
@@ -225,7 +260,7 @@ mod tests {
                 queue: 0.96,
                 ..Default::default()
             }
-            .level(),
+            .level(Mode::Dedicated),
             Level::Overloaded
         );
     }

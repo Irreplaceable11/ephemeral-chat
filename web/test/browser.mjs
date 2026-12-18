@@ -8,8 +8,15 @@ const executablePath = [
   "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
 ].find((p) => p && existsSync(p));
 const browser = await chromium.launch({ executablePath });
-const a = await browser.newPage({ viewport: { width: 1280, height: 800 } });
-const b = await browser.newPage({ viewport: { width: 320, height: 690 } });
+const a = await browser.newPage({
+  locale: "zh-CN",
+  viewport: { width: 1280, height: 800 },
+});
+const b = await browser.newPage({
+  locale: "en-US",
+  viewport: { width: 320, height: 690 },
+});
+const language = (p) => p.locator(".language-picker select");
 const button = (p, name) => p.getByRole("button", { name, exact: true });
 const click = (p, name) => button(p, name).click();
 const visible = (p, text) =>
@@ -49,6 +56,17 @@ for (const p of [a, b]) {
   });
 }
 try {
+  await b.goto(origin);
+  await button(b, "Start a private chat").waitFor();
+  assert.equal(await b.locator("html").getAttribute("lang"), "en");
+  await language(b).selectOption("zh-CN");
+  await b.reload();
+  await button(b, "创建临时聊天").waitFor();
+  await language(b).selectOption("auto");
+  await b.reload();
+  await button(b, "Start a private chat").waitFor();
+  await language(b).selectOption("zh-CN");
+  console.log("PASS browser language, saved preference and reset");
   await a.emulateMedia({ colorScheme: "light" });
   await a.goto(origin);
   const theme = (p) => p.getByRole("combobox", { name: "主题" });
@@ -147,10 +165,12 @@ try {
     assert.equal(await p.locator("aside code").textContent(), code);
   }
   assert.equal((await a.request.get(url.split("#")[0])).status(), 410);
-  const gone = await browser.newPage();
+  const gone = await browser.newPage({ locale: "zh-CN" });
   assert.equal((await gone.goto(url)).status(), 410);
   await visible(gone, "邀请已失效");
   await gone.waitForURL(origin + "/");
+  await language(gone).selectOption("en");
+  await visible(gone, "Invite expired");
   await gone.close();
   console.log("PASS invitation, 410, automatic entry and delayed peer READY");
   for (const [sender, receiver, message] of [
@@ -173,6 +193,19 @@ try {
     };
     const before = await remaining();
     await p.locator("textarea").fill(draft);
+    await language(p).selectOption("en");
+    await visible(p, "Delivered");
+    await visible(p, "收到 👋");
+    await button(p, "Send").waitFor();
+    assert.equal(await p.locator("textarea").inputValue(), draft);
+    assert.equal(p.workers()[0], original);
+    assert.ok(
+      await p.evaluate(
+        () => document.querySelector(".topbar").scrollWidth <= innerWidth,
+      ),
+    );
+    await language(p).selectOption("zh-CN");
+    await visible(p, "已送达");
     for (const value of ["light", "dark", "light"]) {
       await theme(p).selectOption(value);
       await expectTheme(p, value);

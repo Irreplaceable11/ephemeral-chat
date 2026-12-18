@@ -1,3 +1,4 @@
+import type { MessageKey } from "./messages";
 export type Kind = "file" | "image";
 export interface Offer {
   id: string;
@@ -38,9 +39,9 @@ export type RoomEvent =
   | { type: "SENT" | "RECEIVED"; id: string }
   | { type: "OFFER"; offer: Offer; mine: boolean }
   | { type: "PROGRESS"; id: string; bytes: number }
-  | { type: "CANCELLED"; id: string; reason: string }
+  | { type: "CANCELLED"; id: string; reason: MessageKey }
   | { type: "ATTACHMENT"; offer: Offer; blob?: Blob; mine: boolean }
-  | { type: "ERROR"; message: string }
+  | { type: "ERROR"; message: MessageKey }
   | {
       type: "ENDED";
       reason:

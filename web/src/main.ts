@@ -1,5 +1,6 @@
 import { createApp } from "vue";
 import App from "./App.vue";
+import { i18n } from "./i18n";
 import "./style.css";
 
 function mount() {
@@ -7,18 +8,21 @@ function mount() {
   let secret = location.hash.match(/^#secret=([\w-]{43})$/)?.[1] ?? "";
   if (location.hash || location.search)
     history.replaceState(null, "", location.pathname);
-  if (document.body.hasAttribute("data-gone")) {
+  const gone = document.body.hasAttribute("data-gone");
+  if (gone) {
     secret = "";
-    history.replaceState(null, "", "/");
-    return;
+    document.querySelector(".expired-invite")?.remove();
   }
   createApp(App, {
-    invite,
+    gone,
+    invite: gone ? "" : invite,
     takeSecret: () => {
       const value = secret;
       secret = "";
       return value;
     },
-  }).mount("#app");
+  })
+    .use(i18n)
+    .mount("#app");
 }
 mount();

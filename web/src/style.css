@@ -73,7 +73,7 @@ select {
 }
 button,
 a.primary,
-.theme-picker,
+.picker,
 .timer,
 .brand,
 .actions,
@@ -87,7 +87,7 @@ aside p,
 }
 button,
 a.primary,
-.theme-picker {
+.picker {
   cursor: pointer;
   justify-content: center;
   background: transparent;
@@ -112,7 +112,7 @@ button:disabled {
   opacity: 0.55;
 }
 :focus-visible,
-.theme-picker:focus-within {
+.picker:focus-within {
   outline: 3px solid var(--accent);
   outline-offset: 2px;
 }
@@ -163,7 +163,7 @@ a.primary,
 }
 @media (hover: hover) {
   button:not(:disabled):hover,
-  .theme-picker:hover {
+  .picker:hover {
     background: var(--tint);
   }
   button.primary:not(:disabled):hover,
@@ -218,7 +218,7 @@ aside,
   width: 42px;
   color: var(--accent);
 }
-.theme-picker,
+.picker,
 .help {
   font-size: 0.9rem;
   border: 1px solid var(--line);
@@ -226,13 +226,13 @@ aside,
   color: var(--muted);
   border-radius: 24px;
 }
-.theme-picker {
+.picker {
   position: relative;
 }
-.theme-picker svg:last-of-type {
+.picker svg:last-of-type {
   width: 15px;
 }
-.theme-picker select {
+.picker select {
   position: absolute;
   inset: 0;
   opacity: 0;
@@ -495,10 +495,10 @@ dialog p {
   .live .topbar {
     gap: 6px;
   }
-  .live .theme-picker {
+  .live .picker {
     padding: 0;
   }
-  .live .theme-picker :is(span, svg:last-of-type) {
+  .live .picker :is(span, svg:last-of-type) {
     display: none;
   }
 }
@@ -515,7 +515,7 @@ dialog p {
   .brand svg {
     width: 34px;
   }
-  .theme-picker,
+  .picker,
   .help {
     padding: 0 12px;
     font-size: 0.875rem;
@@ -525,7 +525,7 @@ dialog p {
     padding: 6px 10px;
     gap: 3px;
   }
-  .live .theme-picker {
+  .live .picker {
     border-color: transparent;
   }
   .live .brand svg {
@@ -575,14 +575,19 @@ dialog p {
     padding-bottom: calc(20px + env(safe-area-inset-bottom));
   }
 }
-@media (max-width: 375px) {
-  .theme-picker :is(span, svg:last-of-type) {
+@media (max-width: 540px) {
+  .picker :is(span, svg:last-of-type) {
     display: none;
   }
-  .theme-picker {
+  .picker {
     padding: 0;
   }
   .live .brand span {
+    display: none;
+  }
+}
+@media (max-width: 375px) {
+  .brand span:lang(en) {
     display: none;
   }
   .live .topbar {

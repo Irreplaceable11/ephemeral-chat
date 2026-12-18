@@ -79,10 +79,10 @@ export class Transfer {
     if (this.limits.paused)
       return this.emit({
         type: "ERROR",
-        message: "服务器繁忙，暂时无法发送新附件",
+        message: "sendBusy",
       });
     if (this.job)
-      return this.emit({ type: "ERROR", message: "请先完成当前传输" });
+      return this.emit({ type: "ERROR", message: "finishTransfer" });
     const offer = {
       id: encode(random(16)),
       kind,
@@ -97,7 +97,7 @@ export class Transfer {
     } catch {
       return this.emit({
         type: "ERROR",
-        message: "文件名、格式或大小不符合要求",
+        message: "invalidFile",
       });
     }
     this.job = new Job(offer, file);
@@ -107,7 +107,7 @@ export class Transfer {
   decide(id: string, accept: boolean) {
     const j = this.job;
     if (!j || j.file || j.accepted || j.offer.id !== id) return;
-    if (!accept) return this.cancel(id, "已拒绝");
+    if (!accept) return this.cancel(id, "declined");
     j.accepted = true;
     j.deadline = performance.now() + 10000;
     this.send(record(11, { id }));
@@ -117,7 +117,11 @@ export class Transfer {
     if (this.cancelled.size > 64)
       this.cancelled.delete(this.cancelled.values().next().value!);
   }
-  cancel(id: string, reason = "已取消", notify = true) {
+  cancel(
+    id: string,
+    reason: import("../messages").MessageKey = "canceled",
+    notify = true,
+  ) {
     const j = this.job;
     if (!j || j.offer.id !== id) return;
     this.job = undefined;
@@ -129,13 +133,13 @@ export class Transfer {
     if (notify) this.send(record(12, { id }));
   }
   clear() {
-    if (this.job) this.cancel(this.job.offer.id, "传输已中断", false);
+    if (this.job) this.cancel(this.job.offer.id, "interrupted", false);
     this.cancelled.clear();
   }
   tick() {
     const j = this.job;
     if (j && performance.now() >= j.deadline)
-      this.cancel(j.offer.id, "传输超时");
+      this.cancel(j.offer.id, "timeout");
     else this.pump();
   }
   private pump() {
@@ -175,12 +179,12 @@ export class Transfer {
         this.pump();
       })
       .catch(() => {
-        if (this.job === j) this.cancel(j.offer.id, "读取失败");
+        if (this.job === j) this.cancel(j.offer.id, "readFailed");
       });
   }
   receive(data: Uint8Array) {
     if (this.job && performance.now() >= this.job.deadline)
-      this.cancel(this.job.offer.id, "传输超时");
+      this.cancel(this.job.offer.id, "timeout");
     const type = data[0];
     check(type >= 10 && type <= 16);
     const payload =
@@ -197,9 +201,7 @@ export class Transfer {
         this.send(record(12, { id }));
         return this.emit({
           type: "ERROR",
-          message: this.limits.paused
-            ? "服务器繁忙，暂时无法接收新附件"
-            : "附件超过本站大小限制，已拒绝",
+          message: this.limits.paused ? "receiveBusy" : "overLimit",
         });
       }
       if (j) {
@@ -210,7 +212,7 @@ export class Transfer {
           this.discard(id);
           return this.send(record(12, { id }));
         }
-        this.cancel(j.offer.id, "双方同时发送，保留对方的附件");
+        this.cancel(j.offer.id, "collision");
       }
       this.job = new Job(offer);
       return this.emit({ type: "OFFER", offer, mine: false });
@@ -227,7 +229,7 @@ export class Transfer {
         } as Record<number, string>
       )[type] ?? "id",
     );
-    if (type === 12) return this.cancel(id, "对方已取消", false);
+    if (type === 12) return this.cancel(id, "peerCancelled", false);
     j.deadline = performance.now() + 10000;
     const offer = j.offer;
     if (type === 11) {

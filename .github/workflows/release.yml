@@ -42,7 +42,8 @@ jobs:
           mkdir -p staging/ephemeral-chat release
           install -m755 server/target/release/ephemeral-relay staging/ephemeral-chat/
           cp -R web/dist staging/ephemeral-chat/web
-          cp server/relay.env.example README.md README.zh-CN.md CHANGELOG.md verify-deployment.sh staging/ephemeral-chat/
+          cp server/relay.env.example server/nginx.conf.example staging/ephemeral-chat/
+          cp README.md README.zh-CN.md CHANGELOG.md verify-deployment.sh staging/ephemeral-chat/
           install -Dm644 crypto/README.md staging/ephemeral-chat/crypto/README.md
           cp release-notes.md release/
           tar -C staging -czf "release/$archive" ephemeral-chat
@@ -52,7 +53,17 @@ jobs:
           mkdir unpacked
           tar -xzf "$archive" -C unpacked
           test -x unpacked/ephemeral-chat/ephemeral-relay
+          test -s unpacked/ephemeral-chat/nginx.conf.example
+          test -s unpacked/ephemeral-chat/relay.env.example
           (cd unpacked/ephemeral-chat/web && sha256sum -c SHA256SUMS)
+          cd unpacked/ephemeral-chat
+          cp relay.env.example relay.env
+          printf '\nRELAY_ADDR=127.0.0.1:18787\nMAX_FILE_MIB=7\n' >> relay.env
+          ./ephemeral-relay --config relay.env &
+          relay_pid=$!
+          trap 'kill "$relay_pid" 2>/dev/null || true' EXIT
+          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:18787/v1/limits |
+            jq -e '.fileMiB == 7'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: linux-amd64

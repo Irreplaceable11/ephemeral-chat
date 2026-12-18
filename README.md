@@ -1,6 +1,6 @@
 # 片语 (Pianyu) · Ephemeral chat for two
 
-[简体中文](README.zh-CN.md) · English · [Deployment guide](#relay-configuration-and-deployment) · [Changelog](CHANGELOG.md)
+[简体中文](README.zh-CN.md) · English · [Deploy a release](#deploy-a-release) · [Configuration](#relay-configuration-and-deployment) · [Changelog](CHANGELOG.md)
 
 Pianyu lets two people exchange end-to-end encrypted messages, images, and files in a browser without creating accounts. The Vue 3 client runs the Rust/WASM encryption code in a Web Worker. The Rust relay keeps room state in process memory. Restarting the relay ends all existing rooms.
 
@@ -8,9 +8,33 @@ Pianyu lets two people exchange end-to-end encrypted messages, images, and files
 
 Pianyu uses **hybrid post-quantum encryption**. Clients combine X25519 with the post-quantum key encapsulation mechanism ML-KEM-768 to derive keys during session setup, reconnection and ratchet key changes. AES-256-GCM encrypts messages and attachments. Both peers need the updated client. Older clients cannot join. See the [protocol details](crypto/README.md).
 
+## Deploy a release
+
+For Linux x86-64, use the prebuilt package. It includes the relay executable and the compiled website. You can deploy it without Node.js, npm, Rust or Cargo. This example uses Nginx on the same host for HTTPS.
+
+**1. Download and verify.** Get `ephemeral-chat-v…-linux-amd64.tar.gz` and `SHA256SUMS` from the same [GitHub release](https://github.com/Irreplaceable11/ephemeral-chat/releases). Put both in an empty directory. Skip the automatically generated Source code archives. Extract into a fresh directory after verification.
+
+```bash
+sha256sum -c SHA256SUMS && tar -xzf ephemeral-chat-v*-linux-amd64.tar.gz
+cd ephemeral-chat
+cp -n relay.env.example relay.env
+```
+
+**2. Configure once and start the relay.** In `relay.env`, uncomment `TRUSTED_PROXY=127.0.0.1` and set `PUBLIC_BANDWIDTH_MBPS` to your uplink speed (5 in the example). Leave `FRONTEND_ORIGIN` commented for automatic same-origin checks with this Nginx setup. Run this command from the extracted directory each time you start the relay.
+
+```bash
+./ephemeral-relay --config relay.env
+```
+
+> **Already using v0.2.0?** That release predates `--config` and the bundled Nginx example. Also uncomment `FRONTEND_ORIGIN` in `relay.env` and set it to your public HTTPS origin, such as `https://chat.example.org`. For a trusted file you have reviewed, run `(set -a; . ./relay.env && exec ./ephemeral-relay)` in Bash in place of the command above. Get the [Nginx example from the repository](https://github.com/Irreplaceable11/ephemeral-chat/blob/HEAD/server/nginx.conf.example).
+
+**3. [Configure Nginx and verify the deployment](#nginx-example).** Use the bundled `nginx.conf.example`. Serve only the extracted `web/` subdirectory to keep the configuration and executable private.
+
+For upgrades, extract into a new directory, keep your own `relay.env` and review changes in the new template. Restarting the relay ends active sessions.
+
 ## Try it locally
 
-You need Node.js 24, npm, Rust, and Cargo. The repository includes the browser WASM build. If you change the cryptography module, follow the [rebuild instructions](crypto/README.md) (in Chinese). Open two terminals at the repository root.
+For local development and preview from source, you need Node.js 24, npm, Rust, and Cargo. The repository includes the browser WASM build. If you change the cryptography module, follow the [rebuild instructions](crypto/README.md) (in Chinese). Open two terminals at the repository root.
 
 **Terminal 1** starts the relay.
 
@@ -68,53 +92,130 @@ The browser tests look for an executable at `CHROME_PATH`, then Chrome and Edge 
 
 ## Relay configuration and deployment
 
-The [relay](server/src/main.rs) reads these environment variables at startup. Relative paths resolve from its working directory.
+### Choose your setup
+
+| Setup | What to configure |
+| --- | --- |
+| Local Vite development or preview | Follow [Try it locally](#try-it-locally). Leave the origin and proxy variables unset. |
+| Nginx terminates HTTPS on the same host as Rust | Configure the domain in Nginx. Set `TRUSTED_PROXY=127.0.0.1` and the outbound bandwidth allocated to this relay. |
+| Separate hosts or containers | Loopback generally refers to the current host or container. Use a private network, trust the proxy IP the relay actually sees and restrict access to the relay port. |
+| Restrict access to one browser origin | Set `FRONTEND_ORIGIN=https://chat.example.org`. This replaces automatic matching and excludes other domains even when same-origin. |
+
+### Nginx example
+
+Assume DNS and a TLS certificate for `chat.example.org` are ready and Nginx receives requests directly, without a CDN. The browser connects to Nginx on port 443. Nginx forwards API requests to Rust on local port 8787. Keep 8787 private.
+
+**1. Start the relay** as described in [Deploy a release](#deploy-a-release) and leave the terminal open. For a persistent service, use absolute paths in systemd's `ExecStart=`, for example `/srv/ephemeral-chat/ephemeral-relay --config /etc/pianyu/relay.env`.
+
+Write one unquoted `KEY=value` per line, with comments on separate lines starting with `#`. **Process environment variables take priority over file settings, followed by built-in defaults.** Without `--config`, the relay uses environment variables and defaults only. You can still use systemd's `EnvironmentFile=` or a container's `--env-file`. Relative paths resolve from the working directory. Restart the relay to apply changes. No frontend rebuild is needed.
+
+**2. Configure Nginx.** Copy the bundled `nginx.conf.example` to a file included by the `http {}` block, such as `/etc/nginx/conf.d/pianyu.conf`. Replace every occurrence of `chat.example.org`, both certificate paths and the `root` path. The example assumes extraction under `/srv`. Nginx needs read access to `/srv/ephemeral-chat/web`, the `http_auth_request_module` module and `mime.types` included in `http {}`. The example disables site access and error logs to keep invitation paths private.
+
+For source builds, use [server/relay.env.example](server/relay.env.example) and [server/nginx.conf.example](server/nginx.conf.example) from the repository and serve `web/dist/`.
+
+These three lines preserve the browser-facing host and port, report the external scheme and replace any incoming address list with the IP Nginx sees.
+
+```nginx
+proxy_set_header Host              $http_host;
+proxy_set_header X-Forwarded-Proto $scheme;
+proxy_set_header X-Forwarded-For   $remote_addr;
+```
+
+**3. Test and reload** in a second terminal, using your own domain.
+
+```bash
+sudo nginx -t && sudo nginx -s reload
+curl -fsS https://chat.example.org/v1/limits
+bash verify-deployment.sh https://chat.example.org
+```
+
+JSON confirms the settings endpoint is reachable. Create and join a room in two windows and exchange messages to test WebSockets. For **403** on creation or upgrade, check for a leftover `FRONTEND_ORIGIN`, then verify the proxy IP, scheme, host and port. If unrelated users hit **429** together, check whether they share the proxy's IP quota.
+
+### Listening address, invitations and proxies
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| `RELAY_ADDR` | `127.0.0.1:8787` | Relay listen address. Update the [Vite proxy target](web/vite.config.ts) if you change it. |
-| `FRONTEND_ORIGIN` | `http://localhost:5173` | Allowed frontend origin. Match the browser’s scheme, host, and port. |
-| `WEB_DIST` | Unset | For valid invitations HEAD returns 200 and GET defaults to 404. Set a directory to serve its `index.html` from the relay. |
-| `DISABLE_CREATE` | Unset | Set to `1` to pause room creation. |
-| `TRUSTED_PROXY` | Unset | Trust forwarded addresses only when the direct peer matches this IP. |
-| `PROXY_HOPS` | `1` | Positive hop count from the right of the forwarded address list. |
+| `RELAY_ADDR` | `127.0.0.1:8787` | Where Rust accepts connections. Only local clients can reach the default. If you change it, update both Nginx `proxy_pass` entries and the [local Vite target](web/vite.config.ts). |
+| `TRUSTED_PROXY` | Unset | IP of the proxy connecting directly to Rust, without a port. Only this peer may report the client IP and external scheme. Otherwise the relay ignores forwarding headers and counts the direct IP. |
+| `PROXY_HOPS` | `1` | Positive integer selecting an address for rate limits, counting from the right of `X-Forwarded-For`. Applies only to the trusted peer. |
+| `FRONTEND_ORIGIN` | Automatic same-origin | Room creation and WebSocket upgrades check the browser origin against the public scheme, host and port. To pin one origin use e.g. `https://chat.example.org:8443` without a path, trailing slash or wildcard. |
+| `WEB_DIST` | Unset | Set the build directory only to let Rust serve `index.html` for valid invitations. Leave unset when Nginx serves the site. |
+| `DISABLE_CREATE` | Unset | Set to `1` to refuse new rooms. This check does not block joins. Restarting the relay clears existing rooms. |
+
+**Choosing `PROXY_HOPS`.** The example writes one address, so keep `1`. With a trusted CDN, if the final header contains `client IP, CDN IP`, use `2` only when the CDN cannot be bypassed and the chain is fixed and trusted. If Nginx already verified and forwarded just the client IP, keep `1`. A missing or too-short list returns 400.
+
+Automatic checks use `Host` for the public address. HTTPS requires a trusted proxy to set `X-Forwarded-Proto: https`. Reject unknown hostnames at the edge and never copy the browser's `Origin` into the target host. Plain HTTP is limited to `localhost`, `127.0.0.1` and `[::1]`. Pinning an origin does not change the API URL used by the browser.
 
 ### Resource configuration
 
-Set the **outbound bandwidth allocated to this relay**. There is no speed test. Replace the example origin with the public browser origin.
+Keep **`shared`** when other services use the host. Select `dedicated` for a relay-only machine. These budgets guide sizing and pressure detection. They do not preallocate resources.
 
-```bash
-PUBLIC_BANDWIDTH_MBPS=5 FRONTEND_ORIGIN=https://chat.example.org \
-  cargo run --release --locked --manifest-path server/Cargo.toml
+| Mode | CPU | RAM | Uplink | Busy CPU / RAM | Overloaded CPU / RAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `shared` (default) | 50% | 25% | 60% | 65% | 80% |
+| `dedicated` | 90% | 75% | 90% | 80% | 95% |
+
+With no system quotas, a shared 2 CPU, 4 GiB host with a 5 Mbps uplink budgets 1 CPU, 1 GiB and 3000 kbps, yielding 512 sockets, 512 rooms and 32 MiB of queues. An 8 CPU, 16 GiB host with 20 Mbps budgets 4 CPUs, 4 GiB and 12000 kbps. 1 Mbps equals 1000 kbps. 1 MiB equals 1024 KiB.
+
+**Configuration priority** runs from absolute settings to explicit percentages, detected quotas and finally mode defaults. OS hard limits always apply.
+
+- CPU and memory are independent. The relay checks visible ancestor quotas on standard Linux cgroup v2 mounts. A container with 2 CPUs and 4 GiB uses both allocations directly. A CPU-only quota leaves the memory percentage in effect. A reduced CPU affinity mask counts as an allocation. Container presence alone does not bypass the shares.
+- Explicit percentages subdivide available resources. For example, `CPU_SHARE_PERCENT=50` on a 2 CPU container budgets 1 CPU. If quotas are hidden, override threads, capacity and buffers manually. At startup, compare the detected `Hardware` and calculated `budget` in the log.
+- Bandwidth is manual. For a preassigned 3 Mbps slice, set `PUBLIC_BANDWIDTH_MBPS=3` with `BANDWIDTH_SHARE_PERCENT=100`, or set `RELAY_EGRESS_KBPS=3000` directly. Split a shared line among instances yourself.
+
+Example for 8 CPUs, 16 GiB and 20 Mbps with custom budgets of 4.8 CPUs, about 6.4 GiB and 14 Mbps, plus an independent socket limit:
+
+```dotenv
+SERVER_MODE=shared
+PUBLIC_BANDWIDTH_MBPS=20
+CPU_SHARE_PERCENT=60
+MEMORY_SHARE_PERCENT=40
+BANDWIDTH_SHARE_PERCENT=70
+MAX_SOCKETS=1500
 ```
 
-Alternatively, pass the [example settings](server/relay.env.example) via systemd's `EnvironmentFile=` or a container's `--env-file`. The relay reads process variables at startup. Changes require a restart, which ends active sessions. No frontend rebuild is needed.
-
-Explicit values take precedence. Setting `RELAY_BULK_KBPS` or `IMAGE_TARGET_KIB` pins that value while other controls remain adaptive. Set `ADAPTIVE_LIMITS=0` to freeze all startup values. Unset overrides to restore automatic values. Empty or invalid numeric settings fail startup. Check the startup log for detected resources and effective settings.
+Setting `RELAY_BULK_KBPS` or `IMAGE_TARGET_KIB` pins that value while other controls remain adaptive. Set `ADAPTIVE_LIMITS=0` to freeze startup values. Unset overrides to restore automatic values. Empty or invalid numeric settings fail startup. When upgrading, check any old bulk override. For example, 3500 kbps exceeds the new 3000 kbps shared default on a 5 Mbps uplink. Remove the override or explicitly adjust the total.
 
 | Variable | Default | Meaning and integer range |
 | --- | --- | --- |
-| `PUBLIC_BANDWIDTH_MBPS` | 5 | Per-process outbound allocation, 1–1000 Mbps. Divide shared uplinks among processes. |
+| `SERVER_MODE` | `shared` | Choose `shared` or `dedicated`. |
+| `PUBLIC_BANDWIDTH_MBPS` | 5 | Public uplink capacity, 1–1000 Mbps. |
+| `CPU_SHARE_PERCENT` | Mode or quota | 1–100% of available CPU for worker sizing, capacity and load checks. |
+| `MEMORY_SHARE_PERCENT` | Mode or quota | 1–100% of available memory for capacity, buffers and load checks. |
+| `BANDWIDTH_SHARE_PERCENT` | Mode | 1–100% of the uplink. The resulting budget must be at least 128 kbps. |
 | `ADAPTIVE_LIMITS` | 1 | 1 enables live adjustment. 0 sizes the relay only at startup. |
-| `TOKIO_WORKER_THREADS` | Available logical CPUs, capped at 256 | Tokio worker count, 1–256. Only affects threads. |
+| `TOKIO_WORKER_THREADS` | CPU budget rounded up, 1–256 | Network workers, 1–256. A fractional CPU below one gets one worker. |
 | `MAX_SOCKETS` | Auto capacity | Concurrent WebSockets including pre-authentication, 1–100000. |
 | `MAX_ROOMS` | Auto capacity | Live rooms including waiting rooms, 1–100000. |
 | `MAX_SOCKETS_PER_IP` | 16 | Concurrent sockets per IPv4 address or IPv6 /64, 1–100000. |
 | `MAX_WAITING_PER_IP` | 20 | Waiting rooms per source, 1–100000. |
-| `RELAY_BUFFER_MIB` | Auto capacity divided by 16, rounded down | Binary queue budget, 1–1024 MiB. Total process memory can be higher. |
-| `RELAY_EGRESS_KBPS` | 90% of public bandwidth | Binary egress budget, 128–1000000 kbps, capped by public bandwidth when explicitly specified. |
+| `RELAY_BUFFER_MIB` | Auto capacity divided by 16, rounded down | Shared memory for queued data, 1–1024 MiB. Increasing this does not speed up the network. Total process memory can be higher. |
+| `RELAY_EGRESS_KBPS` | Uplink times bandwidth share | Binary egress budget, 128–1000000 kbps, capped by public bandwidth when explicitly specified. |
 | `RELAY_BULK_KBPS` | 7/9 of total at normal load | Shared sublimit for frames over 2048 bytes, from 128 kbps to total egress. |
 | `MAX_FILE_MIB` | Bandwidth tier | Per-file limit, 1–25 MiB. |
 | `MAX_IMAGE_MIB` | Bandwidth tier | Processed image limit, 1–10 MiB. |
-| `IMAGE_TARGET_KIB` | Bandwidth tier and load | Image compression target in KiB, from 1 up to the image limit. |
+| `IMAGE_TARGET_KIB` | Bandwidth tier and load | Compression goal in KiB, from 1 up to the image limit. A larger result can still be sent within `MAX_IMAGE_MIB`. |
 
-Startup uses available CPUs and physical memory, including visible ancestor quotas on standard Linux cgroup v2 mounts. Auto capacity is the smaller of logical CPUs × 1024 and memory in MiB × 1024 / 1536, rounded down and clamped to 128–8192. With 2 CPUs and 4 GiB this gives 2048 sockets, 2048 rooms and 128 MiB of queues. Detection falls back to 1 CPU or 2048 MiB respectively. These are initial budgets, not measured capacity.
+Auto capacity takes the smaller of 1024 connections per budgeted CPU and one connection per 2 MiB of budgeted memory (1.5 MiB in dedicated mode), rounded down and clamped to 2–8192. The automatic queue minimum is 1 MiB. Detection falls back to 1 CPU or 2048 MiB respectively. Validate capacity under your own workload. Attachment defaults use the final binary egress budget.
 
-| Public Mbps | 1–9 | 10–19 | 20–49 | 50–1000 |
+| Egress kbps | 128–8999 | 9000–17999 | 18000–44999 | ≥45000 |
 | --- | ---: | ---: | ---: | ---: |
 | File limit in MiB | 10 | 15 | 25 | 25 |
 | Image limit in MiB | 2 | 3 | 5 | 10 |
 | Normal target in KiB | 400 | 600 | 800 | 1200 |
+
+### Enforcing OS limits
+
+CPU and memory budgets guide the application. For hard limits, use a systemd service configuration like this or Docker flags `--cpus=1 --memory=1g`. The example assigns one logical CPU's worth of time and 1 GiB. Adjust for your machine.
+
+```ini
+[Service]
+CPUQuota=100%
+MemoryHigh=768M
+MemoryMax=1G
+```
+
+At the memory ceiling the OS may terminate the relay, ending all rooms. Normally leave CPU and memory percentages unset when using these quotas.
 
 ### Adaptive control
 
@@ -122,22 +223,26 @@ Every five seconds the relay samples CPU, memory, queue and socket utilization, 
 
 | Pressure | Bulk kbps | Image target KiB | Room creations/min (source / global) | New attachments |
 | --- | ---: | ---: | --- | --- |
-| Idle | 4200 | 500 | 10 / 600 | Allowed |
-| Normal (startup) | 3500 | 400 | 10 / 600 | Allowed |
-| Busy | 2500 | 250 | 5 / 300 | Slower |
-| Overloaded | 1000 | 150 | Paused | Paused |
+| Idle | 2800 | 500 | 10 / 600 | Allowed |
+| Normal (startup) | 2333 | 400 | 10 / 600 | Allowed |
+| Busy | 1666 | 250 | 5 / 300 | Slower |
+| Overloaded | 666 | 150 | Paused | Paused |
 
 Bulk rates use 42/45, 35/45, 25/45 and 10/45 of total egress respectively, with a 128 kbps floor. Image targets use 125%, 100%, 62.5% and 37.5% of normal, capped at the hard image limit. Transitions preserve existing connections and transfers. Deploy the relay first and proxy `GET /v1/limits` and WebSocket subprotocol negotiation. Updated clients receive changes on heartbeats. Server throttling also covers older clients.
 
 Check the current policy with `curl -fsS http://127.0.0.1:8787/v1/limits`. When `paused` is true, updated clients pause new attachments. Load transitions log aggregate metrics.
 
-- **Overloaded** when CPU, memory or queue utilization reaches 95%, or mean short-frame delay reaches 1000 ms.
-- **Busy** when any of those utilization figures reaches 80%, socket utilization reaches 85%, binary egress reaches 90% of its budget, or mean short-frame delay reaches 250 ms.
+CPU and memory each use the highest utilization across the host, visible quotas and the relay's own budget. Process memory uses resident size.
+
+- **Overloaded** when CPU or memory reaches the mode's overload threshold, queue utilization reaches 95%, or mean short-frame delay reaches 1000 ms.
+- **Busy** when CPU or memory reaches the mode's busy threshold, queue utilization reaches 80%, socket utilization reaches 85%, binary egress reaches 90% of its budget, or mean short-frame delay reaches 250 ms.
 - **Idle** when CPU, memory, queue, sockets and egress are below 35%, 65%, 10%, 30% and 30% respectively, with mean short-frame delay below 50 ms. All other samples are normal.
 
 The relay queues requests in arrival order using ciphertext length. Each budget permits a one-frame burst (48 KiB). Short messages and receipts can use the remaining capacity while large frames are throttled. Long texts may count as bulk and short final chunks may count as small. Ciphertext remains ordered within a connection. Heartbeats and session controls can pass queued data. Browsers enforce attachment sizes. For a host-wide cap covering controls, TLS overhead and static assets, use network traffic shaping.
 
-For cross-device testing, serve `web/dist` from a separate HTTPS frontend. Manage deployment credentials for the frontend and relay separately.
+### Other reverse proxies and deployment checks
+
+Manage frontend and relay deployment credentials separately. Check these behaviors when using another HTTPS entry point.
 
 1. Proxy same-origin `/v1/` requests to the relay and support WebSocket upgrades at `/v1/ws`. Overwrite untrusted forwarding headers.
 2. For `/r/{invite}`, send a `HEAD` request to the relay first. Serve the frontend’s own `index.html` for a valid invitation, `410.html` with HTTP 410 for an invalid invitation, and 503 if the relay is unavailable.

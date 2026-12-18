@@ -1,20 +1,27 @@
 use std::{fs, path::PathBuf, time::Instant};
-use sysinfo::System;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Hardware {
-    pub cores: usize,
+    pub cores: f64,
+    pub memory_mib: usize,
+    pub cpu_limited: bool,
+    pub memory_limited: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub cores: f64,
     pub memory_mib: usize,
 }
 
-impl Hardware {
-    pub fn capacity(self) -> usize {
-        // Leave room for the OS on small VMs. Reported RAM is often below nominal.
-        let by_memory = self.memory_mib.saturating_mul(1024) / 1536;
-        self.cores
-            .saturating_mul(1024)
+impl Budget {
+    pub fn capacity(self, shared: bool) -> usize {
+        let kib_per_socket = if shared { 2048 } else { 1536 };
+        let by_memory = self.memory_mib.saturating_mul(1024) / kib_per_socket;
+        ((self.cores * 1024.) as usize)
             .min(by_memory)
-            .clamp(128, 8192)
+            .clamp(2, 8192)
     }
 }
 
@@ -121,8 +128,12 @@ impl Monitor {
             groups: groups().into_iter().map(Group::new).collect(),
             last: Instant::now(),
         };
-        monitor.sample();
-        let mut cores = std::thread::available_parallelism().map_or(1, usize::from);
+        monitor.sample(None);
+        let available = std::thread::available_parallelism().ok().map(usize::from);
+        let logical = monitor.system.cpus().len();
+        let mut cores = available.unwrap_or(1) as f64;
+        let mut cpu_limited = available.is_some_and(|n| n < logical);
+        let mut memory_limited = false;
         let mut memory = monitor.system.total_memory();
         if memory == 0 {
             eprintln!("RAM detection unavailable, using 2048 MiB for sizing");
@@ -130,15 +141,35 @@ impl Monitor {
         }
         if monitor.groups.is_empty()
             && let Some(limit) = monitor.system.cgroup_limits()
+            && limit.total_memory > 0
+            && limit.total_memory < memory
         {
-            memory = memory.min(limit.total_memory);
+            memory = limit.total_memory;
+            memory_limited = true;
+        }
+        // available_parallelism can round a fractional CPU quota down. Retain
+        // the fraction without exceeding the process's Linux affinity mask.
+        if monitor.groups.iter().any(|g| g.cores.is_some())
+            && let Ok(status) = fs::read_to_string("/proc/self/status")
+            && let Some(mask) = status.lines().find_map(|l| l.strip_prefix("Cpus_allowed:"))
+        {
+            let allowed: u32 = mask
+                .chars()
+                .filter_map(|c| c.to_digit(16))
+                .map(u32::count_ones)
+                .sum();
+            if allowed > 0 {
+                cores = allowed as f64;
+            }
         }
         for group in &monitor.groups {
             if let Some(q) = group.cores {
-                cores = cores.min((q as usize).max(1));
+                cores = cores.min(q);
+                cpu_limited = true;
             }
             if let Some(bytes) = group.memory {
                 memory = memory.min(bytes);
+                memory_limited = true;
             }
         }
         (
@@ -146,17 +177,25 @@ impl Monitor {
             Hardware {
                 cores,
                 memory_mib: (memory >> 20) as usize,
+                cpu_limited,
+                memory_limited,
             },
         )
     }
 
-    pub fn sample(&mut self) -> (f64, f64) {
+    pub fn sample(&mut self, budget: Option<Budget>) -> (f64, f64) {
         let elapsed = self.last.elapsed().as_secs_f64();
         self.last = Instant::now();
         let system = &mut self.system;
         let mut ram = 0f64;
         system.refresh_cpu_usage();
         system.refresh_memory();
+        let pid = sysinfo::Pid::from_u32(std::process::id());
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::Some(&[pid]),
+            false,
+            ProcessRefreshKind::nothing().with_cpu().with_memory(),
+        );
         let mut cpu = system.global_cpu_usage() as f64 / 100.;
         if system.total_memory() > 0 {
             ram = 1. - system.available_memory() as f64 / system.total_memory() as f64;
@@ -171,6 +210,10 @@ impl Monitor {
             let (group_cpu, group_ram) = group.pressure(elapsed);
             cpu = cpu.max(group_cpu);
             ram = ram.max(group_ram);
+        }
+        if let (Some(budget), Some(process)) = (budget, system.process(pid)) {
+            cpu = cpu.max(process.cpu_usage() as f64 / (100. * budget.cores));
+            ram = ram.max(process.memory() as f64 / (budget.memory_mib as f64 * 1048576.));
         }
         (cpu, ram)
     }
@@ -195,7 +238,14 @@ mod tests {
             (8, 16000, 8192),
             (32, 768, 512),
         ] {
-            assert_eq!(Hardware { cores, memory_mib }.capacity(), expected);
+            assert_eq!(
+                Budget {
+                    cores: cores as f64,
+                    memory_mib
+                }
+                .capacity(false),
+                expected
+            );
         }
     }
 }

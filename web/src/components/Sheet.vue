@@ -16,7 +16,7 @@ onBeforeUnmount(() => {
   <dialog ref="dialog" :aria-label="title" @cancel.prevent="$emit('close')">
     <div class="row">
       <h2>{{ title }}</h2>
-      <button class="icon" aria-label="关闭" @click="$emit('close')">
+      <button class="icon" :aria-label="$t('close')" @click="$emit('close')">
         <X />
       </button>
     </div>

@@ -1,6 +1,8 @@
 mod adaptive;
+mod config;
 mod hardware;
 mod limits;
+mod origin;
 mod room;
 mod socket;
 use axum::{
@@ -15,7 +17,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    env,
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -33,9 +34,10 @@ const MAX_IPS: usize = 16384;
 type Address = mpsc::Sender<room::Command>;
 type App = Arc<Service>;
 struct Service {
+    disable_create: bool,
     limits: limits::Limits,
     egress: limits::Egress,
-    origin: HeaderValue,
+    origin: Option<HeaderValue>,
     index: Option<String>,
     connections: Quota,
     waiting: Quota,
@@ -125,12 +127,14 @@ fn token() -> String {
 }
 impl Service {
     fn new(
-        origin: HeaderValue,
+        origin: Option<HeaderValue>,
         index: Option<String>,
         proxy: Option<(IpAddr, usize)>,
+        disable_create: bool,
         limits: limits::Limits,
     ) -> App {
         Arc::new(Self {
+            disable_create,
             origin,
             index,
             connections: Quota::default(),
@@ -152,15 +156,12 @@ impl Service {
         self.unix + time.duration_since(self.start).as_millis() as u64
     }
     fn client(&self, headers: &HeaderMap, remote: IpAddr) -> Result<IpAddr, StatusCode> {
-        if headers.get(header::ORIGIN) != Some(&self.origin)
-            || headers.get_all(header::ORIGIN).iter().count() != 1
-        {
+        let trusted = self.proxy.filter(|(proxy, _)| *proxy == remote);
+        if !origin::allows(headers, self.origin.as_ref(), trusted.is_some()) {
             return Err(StatusCode::FORBIDDEN);
         }
         let mut ip = remote;
-        if let Some((proxy, hops)) = self.proxy
-            && remote == proxy
-        {
+        if let Some((_, hops)) = trusted {
             ip = headers
                 .get_all("x-forwarded-for")
                 .iter()
@@ -191,7 +192,7 @@ async fn create(
     body: Result<Json<Create>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<Value>, StatusCode> {
     let ip = app.client(&headers, peer.ip())?;
-    if env::var("DISABLE_CREATE").as_deref() == Ok("1") {
+    if app.disable_create {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }
     let verifier = decode::<32>(&body.map_err(|_| StatusCode::BAD_REQUEST)?.join_verifier)
@@ -267,11 +268,13 @@ async fn invitation(
 }
 
 fn main() {
+    let config = config::Config::load().unwrap_or_else(|err| {
+        eprintln!("{err}");
+        std::process::exit(2);
+    });
     let (monitor, hardware) = hardware::Monitor::detect();
-    let limits = limits::Limits::for_host(hardware, |key| {
-        env::var_os(key).map(|v| v.to_string_lossy().into_owned())
-    })
-    .unwrap_or_else(|err| panic!("Invalid relay configuration: {err}"));
+    let limits = limits::Limits::for_host(hardware, |key| config.get(key))
+        .unwrap_or_else(|err| panic!("Invalid relay configuration: {err}"));
     eprintln!(
         "Relay {hardware:?} public={} Mbps {limits:?}",
         limits.public_mbps
@@ -281,29 +284,31 @@ fn main() {
         .enable_all()
         .build()
         .expect("failed to start Tokio")
-        .block_on(serve(limits, monitor));
+        .block_on(serve(limits, monitor, config));
 }
-async fn serve(limits: limits::Limits, monitor: hardware::Monitor) {
-    let addr = env::var("RELAY_ADDR").unwrap_or_else(|_| "127.0.0.1:8787".into());
-    let origin = env::var("FRONTEND_ORIGIN").unwrap_or_else(|_| "http://localhost:5173".into());
-    assert!(
-        origin.starts_with("https://")
-            || origin.starts_with("http://localhost:")
-            || origin.starts_with("http://127.0.0.1:")
-    );
-    let index = env::var("WEB_DIST")
-        .ok()
+async fn serve(limits: limits::Limits, monitor: hardware::Monitor, config: config::Config) {
+    let addr = config
+        .get("RELAY_ADDR")
+        .unwrap_or_else(|| "127.0.0.1:8787".into());
+    let origin = config.get("FRONTEND_ORIGIN").map(|value| {
+        origin::configured(&value)
+            .expect("invalid FRONTEND_ORIGIN: use https://host[:port] without a path, or unset it for same-origin checks")
+    });
+    let index = config
+        .get("WEB_DIST")
         .filter(|s| !s.trim().is_empty())
         .map(|dir| format!("{dir}/index.html"));
-    let proxy = env::var("TRUSTED_PROXY").ok().map(|ip| {
-        let hops = env::var("PROXY_HOPS")
-            .unwrap_or_else(|_| "1".into())
+    let proxy = config.get("TRUSTED_PROXY").map(|ip| {
+        let hops = config
+            .get("PROXY_HOPS")
+            .unwrap_or_else(|| "1".into())
             .parse()
             .expect("invalid PROXY_HOPS");
         assert!(hops > 0);
         (ip.parse().expect("invalid TRUSTED_PROXY"), hops)
     });
-    let app = Service::new(origin.parse().unwrap(), index, proxy, limits);
+    let disable_create = config.get("DISABLE_CREATE").as_deref() == Some("1");
+    let app = Service::new(origin, index, proxy, disable_create, limits);
     adaptive::start(app.clone(), monitor);
     let service = app.clone();
     tokio::spawn(async move {
@@ -335,18 +340,20 @@ fn router(app: App) -> Router {
         "frame-ancestors 'none'; base-uri 'none'; form-action 'none'; ",
         "require-trusted-types-for 'script'; trusted-types vue room-worker"
     );
+    let mut cors = CorsLayer::new();
+    if let Some(origin) = &app.origin {
+        cors = cors
+            .allow_origin(origin.clone())
+            .allow_methods([Method::POST])
+            .allow_headers([header::CONTENT_TYPE]);
+    }
     Router::new()
         .route("/v1/limits", get(limits::client))
         .route("/v1/rooms", post(create))
         .route("/r/{invite}", get(invitation))
         .route("/v1/ws", get(socket::upgrade))
         .layer(DefaultBodyLimit::max(CONTROL))
-        .layer(
-            CorsLayer::new()
-                .allow_origin(app.origin.clone())
-                .allow_methods([Method::POST])
-                .allow_headers([header::CONTENT_TYPE]),
-        )
+        .layer(cors)
         .layer(Header::overriding(
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-store"),

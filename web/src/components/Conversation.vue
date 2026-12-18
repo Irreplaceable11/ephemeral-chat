@@ -83,7 +83,7 @@ function resize() {
 }
 function send() {
   if (!valid() || composing || !draft.value.trim()) return;
-  if (!textRecord(draft.value)) return warn("消息过长，请分条发送");
+  if (!textRecord(draft.value)) return warn("tooLong");
   post({ type: "SEND_TEXT", text: draft.value });
   draft.value = "";
   void nextTick(resize);
@@ -146,14 +146,14 @@ function choose(event: Event, kind: Kind) {
   input.value = "";
   if (!file) return;
   if (phase.value !== "active" || epoch.value !== pickerEpoch)
-    return warn("连接已变化，请重新选择");
+    return warn("changed");
   pending = { file, kind };
   recheck();
 }
 watch([phase, epoch], () => {
   if (pending && (phase.value !== "active" || epoch.value !== pickerEpoch)) {
     pending = undefined;
-    warn("连接已变化，请重新选择");
+    warn("changed");
   }
 });
 watch(
@@ -192,7 +192,7 @@ async function paint(blob: Blob, current: () => boolean) {
     el.width = Math.max(1, Math.round(bitmap.width * scale));
     el.height = Math.max(1, Math.round(bitmap.height * scale));
     const ctx = el.getContext("2d");
-    if (!ctx) throw Error("无法预览");
+    if (!ctx) throw Error("noPreview");
     ctx.drawImage(bitmap, 0, 0, el.width, el.height);
   } finally {
     bitmap.close();
@@ -200,18 +200,17 @@ async function paint(blob: Blob, current: () => boolean) {
 }
 async function prepare(file: File, kind: Kind) {
   if (!valid() || selected.value || preparing.value || preview.value) return;
-  if (transfer.value) return warn("请等待当前附件传输结束");
-  if (limits.value.paused) return warn("服务器繁忙，暂时无法发送新附件");
+  if (transfer.value) return warn("wait");
+  if (limits.value.paused) return warn("sendBusy");
   const max = kind === "image" ? 25 : limits.value.fileMiB;
-  if (!file.size || file.size > max * MiB)
-    return warn(`请选择不超过 ${max} MiB 的非空文件`);
+  if (!file.size || file.size > max * MiB) return warn("size", { max });
   if (
     bytes(file.name) > 180 ||
     /[\\/\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(
       file.name,
     )
   )
-    return warn("文件名过长或包含特殊字符，请重命名");
+    return warn("rename");
   const token = ++selection;
   const current = () => token === selection && valid();
   preparing.value = true;
@@ -226,11 +225,16 @@ async function prepare(file: File, kind: Kind) {
   } catch (e) {
     if (!current()) return;
     clear();
-    warn(
-      e instanceof Error && !(e instanceof DOMException)
-        ? e.message
-        : "无法处理图片，可改用普通文件发送",
-    );
+    const key = e instanceof Error ? e.message : "";
+    if (key === "size" || key === "largeImage")
+      warn(key, { max: key === "size" ? 25 : limits.value.imageMiB });
+    else if (
+      key === "dimensions" ||
+      key === "unsupportedImage" ||
+      key === "noPreview"
+    )
+      warn(key);
+    else warn("imageFailed");
   } finally {
     if (current()) preparing.value = false;
   }
@@ -256,7 +260,7 @@ async function showImage(blob: Blob) {
   } catch {
     if (token === selection) {
       clear();
-      warn("无法安全预览，请手动下载");
+      warn("unsafePreview");
     }
   }
 }
@@ -313,21 +317,21 @@ onUnmounted(() => {
     @paste="paste"
   >
     <div class="chat-heading">
-      <strong><MessagesSquare />双人聊天</strong>
-      <button title="查看会话详情" @click="emit('details')">
-        <ShieldCheck />已连接
+      <strong><MessagesSquare />{{ $t("chat") }}</strong>
+      <button :title="$t('viewDetails')" @click="emit('details')">
+        <ShieldCheck />{{ $t("connected") }}
       </button>
     </div>
     <div
       ref="stream"
       class="stream"
       role="log"
-      aria-label="聊天记录"
+      :aria-label="$t('history')"
       tabindex="0"
       @scroll="remember"
     >
       <p class="divider">
-        {{ trimmed ? "较早记录已清除" : "对方已加入，消息已端到端加密" }}
+        {{ $t(trimmed ? "trimmed" : "joined") }}
       </p>
       <article
         v-for="entry in entries"
@@ -335,7 +339,7 @@ onUnmounted(() => {
         :key="entry.id"
         :class="{ mine: entry.mine }"
       >
-        <p v-if="entry.divider" class="divider">{{ entry.divider }}</p>
+        <p v-if="entry.divider" class="divider">{{ $t(entry.divider) }}</p>
         <template v-else>
           <div v-if="entry.offer" class="bubble attachment">
             <b
@@ -347,16 +351,18 @@ onUnmounted(() => {
                 v-if="entry.offer.kind === 'image'"
                 @click="showImage(entry.blob)"
               >
-                预览
+                {{ $t("preview") }}
               </button>
-              <button @click="download(entry)"><Download />下载</button>
+              <button @click="download(entry)">
+                <Download />{{ $t("download") }}
+              </button>
               <button
                 class="icon"
-                aria-label="释放附件"
-                title="释放附件"
+                :aria-label="$t('release')"
+                :title="$t('release')"
                 @click="
                   entry.blob = undefined;
-                  entry.status = '已释放';
+                  entry.status = 'released';
                 "
               >
                 <Trash2 />
@@ -365,7 +371,9 @@ onUnmounted(() => {
           </div>
           <div v-else class="bubble" dir="auto">{{ entry.text }}</div>
           <small v-if="entry.status">
-            <CheckCheck v-if="entry.status === '已送达'" />{{ entry.status }}
+            <CheckCheck v-if="entry.status === 'delivered'" />{{
+              entry.status && $t(entry.status)
+            }}
           </small>
         </template>
       </article>
@@ -380,37 +388,40 @@ onUnmounted(() => {
           restore();
         "
       >
-        <ArrowDown />{{ unseen }} 条新消息
+        <ArrowDown />{{ $t("unseen", unseen) }}
       </button>
       <div v-if="transfer" class="transfer">
         <div>
           <bdi>{{ transfer.offer.name }}</bdi> · {{ size(transfer.offer.size) }}
         </div>
         <template v-if="transfer.pending">
-          <small
-            >文件未经安全扫描，请确认来源。{{
-              full ? "空间不足，请先释放旧附件。" : ""
-            }}</small
-          >
+          <small>{{ $t("scanHint") }} {{ full ? $t("full") : "" }}</small>
           <div class="actions">
-            <button @click="decide(false)">拒绝</button
-            ><button class="primary" :disabled="full" @click="decide(true)">
-              接收
+            <button @click="decide(false)">{{ $t("decline") }}</button><button
+              class="primary"
+              :disabled="full"
+              @click="decide(true)"
+            >
+              {{ $t("accept") }}
             </button>
           </div>
         </template>
         <div v-else class="transfer-progress">
           <span>{{
-            transfer.mine && !transfer.progress ? "等待对方接收" : "传输中"
+            $t(
+              transfer.mine && !transfer.progress
+                ? "awaitAccept"
+                : "transferring",
+            )
           }}</span>
           <progress
-            aria-label="附件传输进度"
+            :aria-label="$t('progress')"
             :value="transfer.progress"
             :max="transfer.offer.size"
           />
           <button
             class="icon"
-            aria-label="取消传输"
+            :aria-label="$t('cancelTransfer')"
             @click="post({ type: 'CANCEL_FILE', id: transfer.offer.id })"
           >
             <X />
@@ -419,15 +430,15 @@ onUnmounted(() => {
       </div>
       <div class="compose-row">
         <label for="message">
-          消息<span>Enter 发送 · Shift + Enter 换行</span>
+          {{ $t("message") }}<span>{{ $t("keys") }}</span>
         </label>
         <textarea
           id="message"
           ref="editor"
           v-model="draft"
           rows="1"
-          placeholder="输入消息…"
-          aria-label="输入消息"
+          :placeholder="$t('placeholder')"
+          :aria-label="$t('input')"
           autocomplete="off"
           spellcheck="false"
           @input="resize"
@@ -451,8 +462,8 @@ onUnmounted(() => {
         <button
           class="icon"
           :disabled="!!transfer"
-          title="选择图片"
-          aria-label="选择图片"
+          :title="$t('chooseImage')"
+          :aria-label="$t('chooseImage')"
           @click="pick('image')"
         >
           <Image />
@@ -460,26 +471,28 @@ onUnmounted(() => {
         <button
           class="icon"
           :disabled="!!transfer"
-          title="选择文件"
-          aria-label="选择文件"
+          :title="$t('chooseFile')"
+          :aria-label="$t('chooseFile')"
           @click="pick('file')"
         >
           <Paperclip />
         </button>
         <button
           class="primary"
-          aria-label="发送"
-          title="发送"
+          :aria-label="$t('send')"
+          :title="$t('send')"
           :disabled="!draft.trim()"
           @click="send"
         >
-          <Send /><span>发送</span>
+          <Send /><span>{{ $t("send") }}</span>
         </button>
       </div>
     </div>
     <Sheet
       v-if="preparing || selected || preview"
-      :title="preview ? '图片预览' : preparing ? '正在处理图片' : '确认发送'"
+      :title="
+        $t(preview ? 'imagePreview' : preparing ? 'processing' : 'confirmSend')
+      "
       @close="clear"
     >
       <canvas
@@ -490,24 +503,20 @@ onUnmounted(() => {
       <template v-if="selected">
         <bdi>{{ selected.file.name }}</bdi> · {{ size(selected.file.size) }}
         <p>
-          {{
-            selected.kind === "image"
-              ? "已自动压缩并移除位置信息。如需原图，请改用文件发送。"
-              : "原文件可能包含位置、作者等元数据。对方可以保存文件。"
-          }}
+          {{ $t(selected.kind === "image" ? "compressed" : "metadata") }}
         </p>
         <p
           v-if="seconds < 30 + selected.file.size / (limits.bulkKbps * 125)"
           class="danger"
         >
-          剩余时间较短，传输可能无法完成。
+          {{ $t("shortTime") }}
         </p>
         <button
           class="primary wide"
           :disabled="preparing || !!transfer"
           @click="offer"
         >
-          {{ selected.kind === "file" ? "发送文件" : "发送图片" }}
+          {{ $t(selected.kind === "file" ? "sendFile" : "sendImage") }}
         </button>
       </template>
     </Sheet>

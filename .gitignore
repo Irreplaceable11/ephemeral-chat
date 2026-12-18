@@ -4,3 +4,4 @@ web/dist/
 web/test-results/
 *.local
 *.log
+relay.env
