@@ -16,6 +16,7 @@ sha2 = "0.10"
 subtle = "2"
 sysinfo = { version = "0.38.4", default-features = false, features = ["system"] }
 tower-http = { version = "0.6", features = ["cors", "set-header"] }
+stun-types = { version = "2.0.5", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

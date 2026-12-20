@@ -15,7 +15,115 @@ import {
   verifier,
 } from "./wire.ts";
 import { Transfer } from "./transfer";
-import { parseLimits } from "../limits.ts";
+import { parseLimits, stunUrls } from "../limits.ts";
+import type { Signal, DirectConfig } from "../shared";
+import { Direct } from "./direct";
+
+let capability: DirectConfig | undefined;
+let allowed = false;
+let direct: Direct | undefined;
+let requested = "";
+let offered = "";
+let requestUntil = 0,
+  offerUntil = 0,
+  promptAfter = 0;
+let rejectAfter = 0;
+function release() {
+  requested = offered = "";
+  direct?.close();
+  direct = undefined;
+}
+function stop(id: string) {
+  if (!id) return;
+  const signal = { id, p2p: "stop", value: "" };
+  emit({ type: "SIGNAL", signal });
+  release();
+  if (phase === "active" && !ended) sendSignal(signal);
+}
+function sendSignal(s: Signal) {
+  const data = record(12, s);
+  try {
+    return send(data);
+  } finally {
+    data.fill(0);
+  }
+}
+function signal(s: Signal, out: boolean) {
+  if (!allowed || !capability) return;
+  fields(s, "id p2p value");
+  decode(s.id, 16);
+  const { id, p2p, value } = s;
+  check(
+    typeof value === "string" &&
+      value.length <= 16384 &&
+      typeof p2p === "string",
+  );
+  if (p2p === "stop") {
+    if (!out && id !== offered && id !== requested && id !== direct?.id) return;
+    check(value === "");
+    if (offered === id) offered = "";
+    if (!out) emit({ type: "SIGNAL", signal: s });
+    if (id === direct?.id || id === requested) release();
+    if (!out) return;
+  } else if (hidden || (checking && !direct)) return;
+  else if (p2p === "request") {
+    check(value === "");
+    if (direct || transfer.busy) {
+      if (out) emit({ type: "SIGNAL", signal: { p2p: "stop", id, value: "" } });
+      return;
+    }
+    if (out) {
+      if (requested) return;
+      requested = id;
+      requestUntil = now() + 30000;
+      if (role === "A") offered = "";
+    } else {
+      if (requested && role === "A") return;
+      if (offered && now() < offerUntil) return;
+      if (!requested && now() < promptAfter) {
+        if (now() >= rejectAfter) {
+          rejectAfter = now() + 5000;
+          sendSignal({ p2p: "stop", id, value: "" });
+        }
+        return;
+      }
+      if (role === "B") requested = "";
+      offered = id;
+      offerUntil = now() + 30000;
+      promptAfter = offerUntil;
+    }
+  } else if (p2p === "accept") {
+    if (direct || (out ? offered !== id : requested !== id)) return;
+    if (transfer.busy || now() >= (out ? offerUntil : requestUntil))
+      return stop(id);
+    const seed = out ? random(32) : decode(value);
+    try {
+      s = { id, p2p, value: out ? encode(seed) : "" };
+      direct = new Direct(id, seed, role, capability, emit, () => stop(id));
+      requested = offered = "";
+    } finally {
+      seed.fill(0);
+    }
+  } else if (p2p === "flow") {
+    if (!out && direct && direct.id === id && !direct.ready && value === "ack4")
+      direct.transfer.batchAcks = true;
+    return;
+  } else if (
+    id !== direct?.id ||
+    !["offer", "answer", "ice", "ice-end", "ready"].includes(p2p)
+  )
+    return;
+  if (p2p === "ready") {
+    // Advertise on the authenticated ordered control channel. Older
+    // clients ignore this extension and never advertise it in return.
+    if (out && !sendSignal({ id, p2p: "flow", value: "ack4" })) return;
+    direct?.negotiate(out, value);
+  }
+  if (out) {
+    if (sendSignal(s) && p2p === "accept")
+      emit({ type: "SIGNAL", signal: { id, p2p: "granted", value: "" } });
+  } else emit({ type: "SIGNAL", signal: s });
+}
 
 type Reason = Extract<RoomEvent, { type: "ENDED" }>["reason"];
 type Control = Record<string, unknown>;
@@ -77,7 +185,10 @@ let nextBlock = 0;
 let liveLimits = false;
 
 function post(event: RoomEvent, id = requestId) {
-  self.postMessage({ ...event, sessionId, requestId: id, epoch });
+  self.postMessage(
+    { ...event, sessionId, requestId: id, epoch },
+    { transfer: event.type === "FRAME" ? [event.data] : [] },
+  );
 }
 function emit(event: RoomEvent) {
   if (ended) return;
@@ -90,6 +201,7 @@ function emit(event: RoomEvent) {
       "ATTACHMENT",
       "INVITE",
       "PROGRESS",
+      "TRANSFER_STARTED",
       "CANCELLED",
     ].includes(event.type)
   ) {
@@ -117,6 +229,8 @@ function status(value: Phase, until = Infinity) {
   });
 }
 function reset() {
+  allowed = false;
+  release();
   transfer.clear();
   protocol?.free();
   protocol = undefined;
@@ -245,6 +359,20 @@ function incoming(frame: Uint8Array) {
       check(receipts.delete(id));
       emit({ type: "RECEIVED", id });
     }
+  } else if (data[0] === 12 && allowed) {
+    try {
+      const obj = read(data);
+      if ("p2p" in obj) signal(obj as Signal, false);
+      else transfer.receive(data);
+    } catch {
+      stop(direct?.id || requested || offered);
+    } finally {
+      data.fill(0);
+    }
+  } else if (data[0] === 10 && (direct || requested)) {
+    const { id } = read(data);
+    decode(id, 16);
+    send(record(12, { id }));
   } else transfer.receive(data);
 }
 function sync(c: Control, rtt: number) {
@@ -302,7 +430,7 @@ function control(raw: string) {
   }
   fields(
     c,
-    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken",
+    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken direct",
   );
   decode(c.roomId, 16);
   check(!roomId || c.roomId === roomId);
@@ -365,6 +493,10 @@ function control(raw: string) {
     reset();
     invite = "";
     epoch = c.epoch;
+    if (capability && c.direct === true) {
+      allowed = true;
+      emit({ type: "CAPABILITY", config: capability, host: role === "A" });
+    }
     handshakeAt = now();
     status("handshake", now() + 10000);
     protocol = new Protocol(
@@ -394,7 +526,14 @@ function control(raw: string) {
 function openSocket() {
   const url = new URL("/v1/ws", location.origin);
   url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = new WebSocket(url, liveLimits ? ["room-limits-v1"] : []);
+  const ws = new WebSocket(
+    url,
+    capability
+      ? ["room-p2p-v2", "room-limits-v1"]
+      : liveLimits
+        ? ["room-limits-v1"]
+        : [],
+  );
   ws.binaryType = "arraybuffer";
   return ws;
 }
@@ -488,6 +627,24 @@ async function fetchLimits() {
   check(response.ok);
   const config = parse(await response.text());
   const limits = parseLimits(config);
+  const { p2pFile: f, p2pImage: i, p2pTimeout: t, stun } = config;
+  if (
+    typeof f === "number" &&
+    f >= 1 &&
+    f <= 100 &&
+    typeof i === "number" &&
+    i >= 1 &&
+    i <= 15 &&
+    typeof t === "number" &&
+    t >= 3000 &&
+    t <= 30000
+  )
+    capability = {
+      fileMiB: f,
+      imageMiB: i,
+      timeout: t,
+      stun: stunUrls(stun, config.stunExtra),
+    };
   measure("limits", start);
   return { limits, live: config.paused !== undefined };
 }
@@ -578,6 +735,7 @@ function command(cmd: Request) {
   if (cmd.type === "VISIBILITY") {
     hidden = cmd.hidden;
     if (hidden) {
+      stop(direct?.id || requested || offered);
       checking = "";
       probe = "";
       probeEnd = Infinity;
@@ -590,6 +748,7 @@ function command(cmd: Request) {
     return probeSession();
   }
   if (cmd.type === "NETWORK_HINT") {
+    stop(direct?.id || requested || offered);
     // Offline is advisory. The visible/online path independently probes the link.
     return;
   }
@@ -599,8 +758,20 @@ function command(cmd: Request) {
     connect();
     return;
   }
-  if (hidden || checking || epoch !== cmd.epoch) return;
+  if (hidden || epoch !== cmd.epoch) return;
   if (phase !== "active") return;
+  if (cmd.type === "SIGNAL") {
+    try {
+      signal(cmd.signal, true);
+    } catch {
+      stop(direct?.id || requested || offered);
+    }
+    return;
+  }
+  if (cmd.type === "FRAME" && cmd.id === direct?.id)
+    return direct.receive(cmd.data);
+  if (cmd.type === "DRAIN" && cmd.id === direct?.id) return direct.drain();
+  if (checking) return;
   if (cmd.type === "SEND_TEXT") {
     const id = encode(random(16));
     const data = typeof cmd.text === "string" && textRecord(cmd.text, id);
@@ -609,11 +780,19 @@ function command(cmd: Request) {
     receipts.add(id);
     emit({ type: "TEXT", id, text: cmd.text, mine: true });
     if (send(data)) emit({ type: "SENT", id });
-  } else if (cmd.type === "OFFER_FILE" && cmd.file instanceof File)
-    transfer.offer(cmd.file, cmd.kind);
-  else if (cmd.type === "DECIDE_FILE")
-    transfer.decide(cmd.id, cmd.accept === true);
-  else if (cmd.type === "CANCEL_FILE") transfer.cancel(cmd.id);
+  } else if (cmd.type === "OFFER_FILE" && cmd.file instanceof File) {
+    if (
+      cmd.direct !== direct?.id ||
+      requested ||
+      (offered && now() < offerUntil) ||
+      (direct && !direct.ready)
+    )
+      return emit({ type: "ERROR", message: "changed" });
+    (direct?.transfer ?? transfer).offer(cmd.file, cmd.kind);
+  } else if (cmd.type === "DECIDE_FILE")
+    (direct?.transfer ?? transfer).decide(cmd.id, cmd.accept === true);
+  else if (cmd.type === "CANCEL_FILE")
+    (direct?.transfer ?? transfer).cancel(cmd.id);
 }
 self.onmessage = (e: MessageEvent<Request>) => {
   try {
@@ -637,7 +816,10 @@ function tick() {
     return end(phase === "offline" ? "disconnect" : "protocol");
   }
   if (t >= retryAt && !hidden) connect();
-  if (phase === "active") transfer.tick();
+  if (phase === "active") {
+    transfer.tick();
+    direct?.transfer.tick();
+  }
 }
 function runTick() {
   try {

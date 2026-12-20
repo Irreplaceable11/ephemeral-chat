@@ -61,6 +61,7 @@ pub struct Packet {
     pub expires: Option<Instant>,
 }
 pub struct Link {
+    pub direct: bool,
     pub live_limits: bool,
     pub id: u64,
     pub tx: mpsc::Sender<Packet>,
@@ -88,6 +89,7 @@ impl Link {
         (
             Self {
                 live_limits: false,
+                direct: false,
                 id: rand::random(),
                 tx,
                 controls,
@@ -130,7 +132,7 @@ pub async fn upgrade(
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let slot = app.connections.take(ip, app.limits.per_ip)?;
     Ok(ws
-        .protocols(["room-limits-v1"])
+        .protocols(["room-p2p-v2", "room-limits-v1"])
         .max_message_size(BINARY)
         .max_frame_size(BINARY)
         .on_upgrade(move |socket| async move {
@@ -173,6 +175,7 @@ async fn session(app: App, ip: IpAddr, mut socket: WebSocket) {
     };
     let (mut link, mut output) = Link::new();
     link.live_limits = socket.protocol().is_some();
+    link.direct = socket.protocol().is_some_and(|v| v == "room-p2p-v2");
     let id = link.id;
     let epoch = link.epoch.clone();
     let (answer, result) = oneshot::channel();

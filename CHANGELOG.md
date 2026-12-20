@@ -1,5 +1,27 @@
 # 更新日志 · Changelog
 
+## 未发布 / Unreleased
+
+### 中文
+
+- 直连文件采用自适应发送窗口、有限预读和可协商的累计确认。直连与中转收发双方在传输期间自动申请屏幕常亮，结束后保留原有手动偏好。
+
+- 新增多 STUN 与双栈候选容错。授权前展示服务地址，失败提示区分信令、映射、ICE 和数据通道。默认协商期限调整为 8 秒。
+
+- 新增双方授权的 WebRTC 图片和文件直连。默认中转，关闭、换网或重连后需重新同意。
+- 加密信令复用混合双棘轮，附件使用独立密钥、有序分块、背压、摘要校验与完成回执。新增进度、速率、剩余时间及本地性能指标。
+- 可选内置限流 STUN Binding，支持可信外部 STUN。旧配置不开放 UDP 端口。详见[部署及风险](docs/p2p.md)。
+
+### English
+
+- Direct transfers use an adaptive window, bounded read-ahead and negotiated cumulative acknowledgements. Both endpoints request a temporary screen wake lock during accepted transfers on either route, preserving manual preferences.
+
+- Support multiple opt-in STUN endpoints and independent IPv4/IPv6 checks. Show endpoints before consent, distinguish setup failure stages and default to an eight-second setup timeout.
+
+- Added opt-in WebRTC attachments with mutual consent. Relay remains the default. Closing, detected network changes and reconnection require fresh consent.
+- Signaling uses the hybrid ratchet. Direct files have separate keys, ordered chunks, backpressure, digest verification and delivery receipts. Added throughput, ETA and local metrics.
+- Added an optional rate-limited STUN Binding listener and support for a trusted external STUN URL. Existing configurations open no UDP port.
+
 ## v0.3.1
 
 ### 🇨🇳 中文更新日志

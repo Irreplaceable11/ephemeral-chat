@@ -102,6 +102,15 @@ impl Room {
         if matches!(event, "BOUND" | "PAIRED" | "RESUMED") {
             data["role"] = json!(["A", "B"][index]);
         }
+        if event == "PAIRED"
+            && self.app.direct.is_some()
+            && self
+                .seats
+                .iter()
+                .all(|s| s.link.as_ref().is_some_and(|l| l.direct))
+        {
+            data["direct"] = json!(true);
+        }
         if let Some(grace) = peer.grace {
             data["graceEndsAt"] = json!(self.app.timestamp(grace))
         }

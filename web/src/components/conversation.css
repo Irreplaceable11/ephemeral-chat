@@ -1,3 +1,7 @@
+.stun-notice {
+  overflow-wrap: anywhere;
+  font-size: 0.875rem;
+}
 .conversation {
   flex: 1;
   min-height: 0;
@@ -252,7 +256,10 @@
   }
 }
 @container (height < 400px) {
-  .chat-heading,
+  .chat-heading:has(.direct-toggle) {
+    min-height: 40px;
+  }
+  .chat-heading:not(:has(.direct-toggle)),
   .compose-row label,
   .compose-row .primary span {
     display: none;

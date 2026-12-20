@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Trash2,
   X,
+  Zap,
 } from "lucide-vue-next";
 import { bytes, type Entry, type useRoom } from "../session/useRoom";
 import { textRecord } from "../worker/wire";
@@ -23,6 +24,12 @@ import "./conversation.css";
 const emit = defineEmits<{ details: [] }>();
 const props = defineProps<{ room: ReturnType<typeof useRoom> }>();
 const {
+  peer,
+  route,
+  directId,
+  held,
+  rtt,
+  config,
   active,
   valid,
   post,
@@ -37,6 +44,18 @@ const {
   recheck,
   phase,
 } = props.room;
+const promptDirect = ref(false);
+function closePrompt() {
+  promptDirect.value = false;
+  if (route.value === "incoming") peer.close();
+}
+watch(route, () => {
+  promptDirect.value = false;
+  clear();
+});
+watch(active, (ok) => {
+  if (!ok) promptDirect.value = false;
+});
 const stream = ref<HTMLElement>();
 const editor = ref<HTMLTextAreaElement>();
 const draft = ref("");
@@ -115,9 +134,11 @@ const preparing = ref(false);
 const preview = ref(false);
 const canvas = ref<HTMLCanvasElement>();
 const full = computed(
-  () => used.value + (transfer.value?.offer.size ?? 0) > 50 * MiB,
+  () =>
+    used.value + (transfer.value?.offer.size ?? 0) >
+    (transfer.value?.direct ? 100 : 50) * MiB,
 );
-const downloads = new Map<string, number>();
+const downloads = new Map<Entry, { url: string; timer: number }>();
 let selection = 0;
 let pickerEpoch = epoch.value;
 let pending: { file: File; kind: Kind } | undefined;
@@ -127,12 +148,20 @@ function clear() {
   selected.value = undefined;
   if (canvas.value) canvas.value.width = canvas.value.height = 0;
 }
+function revokeDownload(entry: Entry) {
+  const item = downloads.get(entry);
+  if (!item) return;
+  URL.revokeObjectURL(item.url);
+  clearTimeout(item.timer);
+  downloads.delete(entry);
+}
 function clearDownloads() {
-  for (const [url, timer] of downloads) {
-    URL.revokeObjectURL(url);
-    clearTimeout(timer);
-  }
-  downloads.clear();
+  for (const entry of downloads.keys()) revokeDownload(entry);
+}
+function releaseAttachment(entry: Entry) {
+  revokeDownload(entry);
+  entry.blob = undefined;
+  entry.status = "released";
 }
 function pick(kind: Kind) {
   if (!valid() || transfer.value) return;
@@ -242,7 +271,9 @@ async function prepare(file: File, kind: Kind) {
 function offer() {
   if (!valid() || !selected.value || preparing.value || transfer.value) return;
   const { file, kind } = selected.value;
-  post({ type: "OFFER_FILE", file, kind });
+  if (route.value !== "relay" && route.value !== "direct")
+    return warn("changed");
+  post({ type: "OFFER_FILE", file, kind, direct: directId.value || undefined });
   clear();
 }
 function decide(accept: boolean) {
@@ -267,19 +298,20 @@ async function showImage(blob: Blob) {
 function download(entry: Entry) {
   if (!valid() || !entry.blob || !entry.offer) return;
   const a = document.createElement("a");
-  const url = URL.createObjectURL(
-    entry.blob.slice(0, entry.blob.size, "application/octet-stream"),
-  );
+  const previous = downloads.get(entry);
+  if (previous) clearTimeout(previous.timer);
+  const url =
+    previous?.url ??
+    URL.createObjectURL(
+      entry.blob.slice(0, entry.blob.size, "application/octet-stream"),
+    );
   a.href = url;
   a.download = entry.offer.name;
   a.click();
-  downloads.set(
+  downloads.set(entry, {
     url,
-    window.setTimeout(() => {
-      URL.revokeObjectURL(url);
-      downloads.delete(url);
-    }, 30000),
-  );
+    timer: window.setTimeout(() => revokeDownload(entry), 30000),
+  });
 }
 function paste(event: ClipboardEvent) {
   const file = event.clipboardData?.files[0];
@@ -317,7 +349,18 @@ onUnmounted(() => {
     @paste="paste"
   >
     <div class="chat-heading">
-      <strong><MessagesSquare />{{ $t("chat") }}</strong>
+      <strong v-if="!config"><MessagesSquare />{{ $t("chat") }}</strong>
+      <button
+        v-else
+        class="direct-toggle"
+        :disabled="route === 'relay' && !!transfer"
+        :title="$t(route === 'relay' ? 'directTitle' : 'stopDirect')"
+        @click="route === 'relay' ? (promptDirect = true) : peer.close()"
+      >
+        <Zap />{{ $t(route === "connecting" ? "directConnecting" : route) }}
+        <span v-if="route === 'direct' && rtt !== undefined">{{ rtt }} ms</span>
+        <X v-if="route !== 'relay'" />
+      </button>
       <button :title="$t('viewDetails')" @click="emit('details')">
         <ShieldCheck />{{ $t("connected") }}
       </button>
@@ -360,10 +403,7 @@ onUnmounted(() => {
                 class="icon"
                 :aria-label="$t('release')"
                 :title="$t('release')"
-                @click="
-                  entry.blob = undefined;
-                  entry.status = 'released';
-                "
+                @click="releaseAttachment(entry)"
               >
                 <Trash2 />
               </button>
@@ -392,8 +432,22 @@ onUnmounted(() => {
       </button>
       <div v-if="transfer" class="transfer">
         <div>
-          <bdi>{{ transfer.offer.name }}</bdi> · {{ size(transfer.offer.size) }}
+          <bdi>{{ transfer.offer.name }}</bdi> ·
+          {{ size(transfer.offer.size) }} ·
+          {{ $t(transfer.direct ? "direct" : "viaRelay") }}
+          <small v-if="transfer.speed">
+            · {{ size(transfer.speed) }}/s · ≈
+            {{
+              Math.ceil(
+                (transfer.offer.size - transfer.progress) / transfer.speed,
+              )
+            }}
+            s</small
+          >
         </div>
+        <small v-if="transfer.running" class="transfer-wake">{{
+          $t(held ? "transferAwake" : "transferVisible")
+        }}</small>
         <template v-if="transfer.pending">
           <small>{{ $t("scanHint") }} {{ full ? $t("full") : "" }}</small>
           <div class="actions">
@@ -409,7 +463,7 @@ onUnmounted(() => {
         <div v-else class="transfer-progress">
           <span>{{
             $t(
-              transfer.mine && !transfer.progress
+              transfer.mine && !transfer.running
                 ? "awaitAccept"
                 : "transferring",
             )
@@ -461,7 +515,7 @@ onUnmounted(() => {
         />
         <button
           class="icon"
-          :disabled="!!transfer"
+          :disabled="!!transfer || (route !== 'relay' && route !== 'direct')"
           :title="$t('chooseImage')"
           :aria-label="$t('chooseImage')"
           @click="pick('image')"
@@ -470,7 +524,7 @@ onUnmounted(() => {
         </button>
         <button
           class="icon"
-          :disabled="!!transfer"
+          :disabled="!!transfer || (route !== 'relay' && route !== 'direct')"
           :title="$t('chooseFile')"
           :aria-label="$t('chooseFile')"
           @click="pick('file')"
@@ -501,12 +555,16 @@ onUnmounted(() => {
         class="preview"
       />
       <template v-if="selected">
-        <bdi>{{ selected.file.name }}</bdi> · {{ size(selected.file.size) }}
+        <bdi>{{ selected.file.name }}</bdi> · {{ size(selected.file.size) }} ·
+        {{ $t(directId ? "direct" : "viaRelay") }}
         <p>
           {{ $t(selected.kind === "image" ? "compressed" : "metadata") }}
         </p>
         <p
-          v-if="seconds < 30 + selected.file.size / (limits.bulkKbps * 125)"
+          v-if="
+            !directId &&
+            seconds < 30 + selected.file.size / (limits.bulkKbps * 125)
+          "
           class="danger"
         >
           {{ $t("shortTime") }}
@@ -519,6 +577,26 @@ onUnmounted(() => {
           {{ $t(selected.kind === "file" ? "sendFile" : "sendImage") }}
         </button>
       </template>
+    </Sheet>
+    <Sheet
+      v-if="active && (promptDirect || route === 'incoming')"
+      :title="$t(route === 'incoming' ? 'incoming' : 'directTitle')"
+      @close="closePrompt"
+    >
+      <p>{{ $t("directHint") }}</p>
+      <p v-if="config?.stun.length" class="stun-notice">
+        {{ $t("stunDisclosure") }}
+        <bdi>{{ config.stun.map((url) => url.slice(5)).join(" · ") }}</bdi>
+      </p>
+      <div class="actions">
+        <button @click="closePrompt">{{ $t("keepRelay") }}</button>
+        <button
+          class="primary"
+          @click="route === 'incoming' ? peer.accept() : peer.request()"
+        >
+          {{ $t(route === "incoming" ? "allowDirect" : "askDirect") }}
+        </button>
+      </div>
     </Sheet>
   </section>
 </template>

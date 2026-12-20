@@ -5,6 +5,8 @@ import type { Command, Phase, Response, Request, Offer } from "../shared";
 import { usePageLifecycle, useWakeLock } from "./lifecycle";
 import { MiB } from "./images";
 import { defaultLimits } from "../limits";
+import { Peer } from "./peer";
+import type { DirectConfig, DirectState } from "../shared";
 import workerUrl from "../worker/index.ts?worker&url";
 
 function trustedWorkerUrl() {
@@ -45,7 +47,22 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const ending = ref("");
   const link = ref("");
   const safetyCode = ref("");
-  const limits = ref(defaultLimits);
+  const relayLimits = ref(defaultLimits);
+  const config = ref<DirectConfig>();
+  const route = ref<DirectState>("relay");
+  const directId = ref("");
+  const rtt = ref<number>();
+  const limits = computed(() =>
+    route.value === "direct" && config.value
+      ? {
+          ...relayLimits.value,
+          fileMiB: config.value.fileMiB,
+          imageMiB: config.value.imageMiB,
+          targetKiB: config.value.imageMiB * 1024,
+          paused: false,
+        }
+      : relayLimits.value,
+  );
   const epoch = ref(0);
   const masked = ref(false);
   const alert = ref<{ key: MessageKey; params: Record<string, number> }>();
@@ -60,7 +77,10 @@ export function useRoom(invite: string, takeSecret: () => string) {
     offer: Offer;
     mine: boolean;
     pending: boolean;
+    running: boolean;
     progress: number;
+    direct: boolean;
+    speed: number;
   }>();
   const used = computed(() =>
     entries.value.reduce((n, e) => n + (e.blob?.size ?? 0), 0),
@@ -73,7 +93,11 @@ export function useRoom(invite: string, takeSecret: () => string) {
     () =>
       !masked.value && ["waiting", "handshake", "active"].includes(phase.value),
   );
-  const { enabled, supported } = useWakeLock(canWake, warn);
+  const { enabled, supported, held } = useWakeLock(
+    canWake,
+    computed(() => !!transfer.value?.running),
+    warn,
+  );
   let dead = false;
   let worker: Worker | undefined;
   let clickedAt = 0;
@@ -90,6 +114,32 @@ export function useRoom(invite: string, takeSecret: () => string) {
   let activeEpoch = 0;
   let paired = false;
   let secret = takeSecret();
+  let started = 0,
+    lastSample = 0,
+    lastBytes = 0;
+  const peer = new Peer({
+    post,
+    available: () => valid() && !transfer.value,
+    update(state, id, ms) {
+      route.value = state;
+      directId.value = state === "direct" ? id : "";
+      rtt.value = ms;
+    },
+    failed(reason) {
+      const o = transfer.value?.offer;
+      if (!o && reason) return warn(reason);
+      warn(
+        o &&
+          o.size >
+            (o.kind === "file"
+              ? relayLimits.value.fileMiB
+              : relayLimits.value.imageMiB) *
+              MiB
+          ? "needDirect"
+          : "fallback",
+      );
+    },
+  });
   if (invite && !secret) finish("incomplete");
 
   function warn(key: MessageKey, params: Record<string, number> = {}) {
@@ -101,16 +151,20 @@ export function useRoom(invite: string, takeSecret: () => string) {
   function post(command: Command) {
     if (!worker || !sessionId || dead) return "";
     const requestId = String(++seq);
-    worker.postMessage({
-      ...command,
-      sessionId,
-      requestId,
-      epoch: epoch.value,
-    } satisfies Request);
+    worker.postMessage(
+      {
+        ...command,
+        sessionId,
+        requestId,
+        epoch: epoch.value,
+      } satisfies Request,
+      command.type === "FRAME" ? [command.data] : [],
+    );
     return requestId;
   }
   function finish(reason: MessageKey = "local", acknowledged = false) {
     if (dead) return;
+    peer.disable();
     if (worker && sessionId && !acknowledged) {
       const target = worker;
       const timer = window.setTimeout(() => target.terminate(), 500);
@@ -155,6 +209,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
     return active.value && !document.hidden;
   }
   function invalidate() {
+    peer.disable();
+    config.value = undefined;
     transfer.value = undefined;
     for (const item of entries.value)
       if (item.status === "sending" || item.status === "sent")
@@ -181,6 +237,18 @@ export function useRoom(invite: string, takeSecret: () => string) {
       epoch.value = e.epoch;
     }
     switch (e.type) {
+      case "CAPABILITY":
+        if (typeof RTCPeerConnection === "function") {
+          config.value = e.config;
+          peer.enable(e.config, e.host);
+        }
+        return;
+      case "SIGNAL":
+        return peer.signal(e.signal);
+      case "FRAME":
+        return peer.frame(e.id, e.data);
+      case "CONSUMED":
+        return peer.consumed(e.id);
       case "ENDED":
         return finish(e.reason, true);
       case "ERROR":
@@ -227,7 +295,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
         break;
       }
       case "LIMITS":
-        limits.value = e.limits;
+        relayLimits.value = e.limits;
         break;
       case "SAFETY_CODE":
         safetyCode.value = e.code;
@@ -263,24 +331,81 @@ export function useRoom(invite: string, takeSecret: () => string) {
         break;
       }
       case "OFFER":
+        started = lastSample = lastBytes = 0;
         transfer.value = {
+          direct: !!e.direct,
+          speed: 0,
           offer: e.offer,
           mine: e.mine,
           pending: !e.mine,
+          running: false,
           progress: 0,
         };
         break;
+      case "TRANSFER_STARTED":
+        if (transfer.value?.offer.id === e.id) {
+          transfer.value.running = true;
+          started = lastSample = performance.now();
+          lastBytes = 0;
+        }
+        break;
       case "PROGRESS":
-        if (transfer.value?.offer.id === e.id)
+        if (transfer.value?.offer.id === e.id) {
+          const now = performance.now();
+          if (!started) {
+            started = lastSample = now;
+            lastBytes = e.bytes;
+          }
+          if (now - lastSample >= 300) {
+            transfer.value.speed =
+              ((e.bytes - lastBytes) * 1000) / (now - lastSample);
+            performance.clearMeasures("pianyu:throughput");
+            performance.measure("pianyu:throughput", {
+              start: lastSample,
+              detail: { bytesPerSecond: transfer.value.speed },
+            });
+            lastSample = now;
+            lastBytes = e.bytes;
+          }
           transfer.value.progress = e.bytes;
+        }
         break;
       case "CANCELLED":
-        if (transfer.value?.offer.id === e.id) transfer.value = undefined;
+        if (transfer.value?.offer.id !== e.id) return;
+        if (transfer.value?.direct && e.reason === "interrupted") {
+          const o = transfer.value.offer;
+          transfer.value = undefined;
+          return warn(
+            o.size >
+              (o.kind === "file"
+                ? relayLimits.value.fileMiB
+                : relayLimits.value.imageMiB) *
+                MiB
+              ? "needDirect"
+              : "fallback",
+          );
+        }
+        transfer.value = undefined;
         warn(e.reason || "cancelled");
         break;
       case "ATTACHMENT":
+        if (started)
+          performance.measure(
+            e.direct ? "pianyu:direct-file" : "pianyu:relay-file",
+            {
+              start: started,
+              detail: {
+                bytes: e.offer.size,
+                bps:
+                  (e.offer.size * 1000) /
+                  Math.max(1, performance.now() - started),
+                retained: used.value,
+              },
+            },
+          );
         transfer.value = undefined;
-        if (used.value + (e.blob?.size ?? 0) > 50 * MiB) return warn("noSpace");
+        if (e.blob && used.value + e.blob.size > (e.direct ? 100 : 50) * MiB)
+          return warn("noSpace");
         append({
           id: e.offer.id,
           mine: e.mine,
@@ -329,6 +454,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
   }
   function hide() {
     if (!sessionId || dead) return;
+    peer.close();
     masked.value = true;
     pending = "hidden";
     clearTimeout(checkingTimer);
@@ -346,7 +472,10 @@ export function useRoom(invite: string, takeSecret: () => string) {
       checkingTimer = window.setTimeout(() => finish("lost"), 15000);
     },
     () => finish(),
-    () => post({ type: "NETWORK_HINT" }),
+    () => {
+      peer.close(true, true);
+      post({ type: "NETWORK_HINT" });
+    },
   );
   function recheck() {
     if (!sessionId || dead) return;
@@ -355,6 +484,11 @@ export function useRoom(invite: string, takeSecret: () => string) {
   }
   onUnmounted(() => finish());
   return {
+    peer,
+    route,
+    directId,
+    rtt,
+    config,
     phase,
     ending,
     link,
@@ -373,6 +507,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     active,
     enabled,
     supported,
+    held,
     warn,
     post,
     finish,

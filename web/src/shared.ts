@@ -1,5 +1,14 @@
 import type { MessageKey } from "./messages";
 export type Kind = "file" | "image";
+export type DirectConfig = {
+  fileMiB: number;
+  imageMiB: number;
+  timeout: number;
+  stun: string[];
+};
+export type DirectState =
+  "relay" | "requesting" | "incoming" | "connecting" | "direct";
+export type Signal = { p2p: string; id: string; value: string };
 export interface Offer {
   id: string;
   name: string;
@@ -13,7 +22,10 @@ export type Command =
   | { type: "JOIN"; invite: string; secret: string }
   | { type: "VISIBILITY"; hidden: boolean }
   | { type: "SEND_TEXT"; text: string }
-  | { type: "OFFER_FILE"; file: File; kind: Kind }
+  | { type: "OFFER_FILE"; file: File; kind: Kind; direct?: string }
+  | { type: "SIGNAL"; signal: Signal }
+  | { type: "FRAME"; id: string; data: ArrayBuffer }
+  | { type: "DRAIN"; id: string }
   | { type: "DECIDE_FILE"; id: string; accept: boolean }
   | { type: "CANCEL_FILE"; id: string };
 export type Phase =
@@ -25,6 +37,10 @@ export type Phase =
   | "active"
   | "offline";
 export type RoomEvent =
+  | { type: "CAPABILITY"; config: DirectConfig; host: boolean }
+  | { type: "SIGNAL"; signal: Signal }
+  | { type: "FRAME"; id: string; data: ArrayBuffer }
+  | { type: "CONSUMED"; id: string }
   | { type: "LIMITS"; limits: import("./limits").Limits }
   | {
       type: "STATUS";
@@ -37,10 +53,17 @@ export type RoomEvent =
   | { type: "CHECKING" | "REVALIDATED" }
   | { type: "TEXT"; id: string; text: string; mine: boolean }
   | { type: "SENT" | "RECEIVED"; id: string }
-  | { type: "OFFER"; offer: Offer; mine: boolean }
+  | { type: "OFFER"; offer: Offer; mine: boolean; direct?: boolean }
+  | { type: "TRANSFER_STARTED"; id: string }
   | { type: "PROGRESS"; id: string; bytes: number }
   | { type: "CANCELLED"; id: string; reason: MessageKey }
-  | { type: "ATTACHMENT"; offer: Offer; blob?: Blob; mine: boolean }
+  | {
+      type: "ATTACHMENT";
+      offer: Offer;
+      blob?: Blob;
+      mine: boolean;
+      direct?: boolean;
+    }
   | { type: "ERROR"; message: MessageKey }
   | {
       type: "ENDED";

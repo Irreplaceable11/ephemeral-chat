@@ -71,7 +71,21 @@ The `#secret=…` fragment contains the invitation key. The [client entry point]
 
 Open session details to compare the first handshake's safety code by phone or in person. End the session if the codes differ. This check is optional. Reconnecting preserves the original displayed code.
 
-## Messages and attachments
+## Optional direct transfers
+
+Rooms start on the relay. With two compatible clients and `P2P_ENABLED=true`, select **Relay · Go direct**. Both people must consent before the browser starts WebRTC or contacts STUN. Even a failed attempt can expose your public IP, approximate location and ISP to the other person. UDP can bypass HTTP proxies. Compare the safety code first. No microphone or camera is requested.
+
+Only attachments use the ordered DataChannel. The Worker encrypts them separately. Text, signaling, receipts for text and room controls stay on WebSocket. Select **P2P** to disconnect. Hiding the page, a detected network switch or reconnect revokes consent. If interrupted, check with the recipient and select the file again. Large attachments require another direct connection. No automatic resend.
+
+Direct limits default to one file up to 100 MiB or a processed image up to 15 MiB, with a 100 MiB retained attachment budget. Save and release earlier files first. Browsers may use temporary storage for Blobs. Use lower limits on memory-constrained devices.
+
+Enable the feature in [relay.env](server/relay.env.example) or via environment variables. Leave STUN unset for host candidates only. For self-hosting set `STUN_ENABLED=true`, `STUN_ADDR=0.0.0.0:3478` and `STUN_PUBLIC_URL=stun:chat.example.org:3478` with your own DNS name. Allow inbound UDP 3478 in both host and cloud firewalls. Keep TCP 8787 private. For an external trusted STUN server set only its public URL and leave the local listener off. No TURN, third-party default or Nginx changes. See [protocol and operational risks](docs/p2p.md) and [local test results](docs/p2p-tests.md).
+
+For several trusted endpoints, use `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`. Up to four distinct endpoints including the legacy URL are shown before consent. Each can observe the source address and port. The default setup timeout is 8 seconds. A single endpoint failure leaves other paths available for testing.
+
+## Messages and relay attachments
+
+After an attachment is accepted, both pages request a screen wake lock while visible. Completing or canceling releases the automatic request. A manually enabled lock remains active. Keep the screen on if the browser cannot grant the request. Locking the screen or hiding the page still ends direct mode.
 
 - **Text** is limited to 8 KiB per message, measured in UTF-8 bytes. If JSON escaping exceeds the frame limit, the editor keeps the draft and asks you to split it. Press Enter to send or Shift + Enter for a new line. The page trims older entries when the history exceeds 500 entries or 2 MiB of text.
 - **Files** must be nonempty and default to a 10 MiB limit. The recipient can accept or decline each offer. Only one transfer can run at a time. The page retains up to 50 MiB of received attachments. To free space, save a file and select **释放附件** (Release attachment).

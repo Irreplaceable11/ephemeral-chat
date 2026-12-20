@@ -94,6 +94,121 @@ function endpoint() {
     },
   };
 }
+test("negotiated direct window batches ACKs and pipelines only FIN", async () => {
+  const a = endpoint(),
+    b = endpoint();
+  for (const p of [a, b]) {
+    p.transfer.direct = p.transfer.batchAcks = true;
+    p.transfer.blockSize = 16327;
+  }
+  const bytes = new Uint8Array(16327 * 14 + 11).fill(123);
+  a.transfer.offer(new File([bytes], "direct.bin"), "file");
+  a.sendTo(b);
+  const id = b.events[0].offer.id;
+  b.transfer.decide(id, true);
+  b.sendTo(a);
+  for (let i = 0; i < 100 && a.output.at(-1)?.[0] !== 15; i++)
+    await new Promise((r) => setTimeout(r, 5));
+  assert.equal(a.output.filter((r) => r[0] === 13).length, 15);
+  assert.equal(a.output.at(-1)[0], 15);
+  // Even a valid authenticated DONE cannot precede the final block ACK.
+  assert.throws(() => a.transfer.receive(record(16, { id })));
+  assert.throws(() => a.transfer.receive(record(14, { id, next: 5 })));
+  a.sendTo(b);
+  assert.deepEqual(
+    b.output.filter((r) => r[0] === 14).map((r) => read(r).next),
+    [1, 5, 9, 13, 15],
+  );
+  assert.deepEqual(
+    new Uint8Array(await b.events.at(-1).blob.arrayBuffer()),
+    bytes,
+  );
+  b.sendTo(a);
+  assert.equal(a.events.at(-1).type, "ATTACHMENT");
+  assert.equal(a.output.length, 0);
+});
+test("WAN window tolerates delayed ACKs, recovers and stays bounded", async (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const a = endpoint();
+  a.transfer.direct = a.transfer.batchAcks = true;
+  a.transfer.blockSize = 16327;
+  a.transfer.offer(new File([new Uint8Array(16327 * 250)], "wan.bin"), "file");
+  const id = read(a.output[0]).id;
+  a.transfer.receive(record(11, { id }));
+  async function ack(next, time) {
+    for (let i = 0; i < 100 && a.transfer.job.next < next; i++)
+      await new Promise((r) => setTimeout(r, 2));
+    now = time;
+    a.transfer.receive(record(14, { id, next }));
+    return a.transfer.job.window;
+  }
+  assert.equal(await ack(1, 90), 16);
+  assert.equal(await ack(2, 310), 16);
+  assert.equal(await ack(3, 500), 12);
+  for (let n = 7; n <= 15; n += 4) await ack(n, 590);
+  assert.ok((await ack(19, 600)) > 16);
+  for (let n = 23; n <= 147; n += 4) {
+    const window = await ack(n, now + 15);
+    assert.ok(window <= 60 && window * 16327 <= 1048576);
+  }
+  for (let n = 148; n <= 171; n++) await ack(n, now + 500);
+  assert.equal(a.transfer.job.window, 6);
+  a.transfer.clear();
+});
+test("direct acknowledgement deadline flushes short batches and stops on cancel", (t) => {
+  let now = 200;
+  t.mock.method(performance, "now", () => now);
+  const b = endpoint();
+  b.transfer.direct = b.transfer.batchAcks = true;
+  b.transfer.receive(record(10, { ...base, size: 32768 * 7, chunks: 7 }));
+  b.transfer.decide(base.id, true);
+  const push = (n) => {
+    const chunk = new Uint8Array(32768 + 21);
+    chunk[0] = 13;
+    new DataView(chunk.buffer).setUint32(17, n);
+    b.transfer.receive(chunk);
+  };
+  push(0);
+  push(1);
+  assert.equal(read(b.output.at(-1)).next, 1);
+  now += 101;
+  b.transfer.tick();
+  assert.equal(read(b.output.at(-1)).next, 2);
+  push(2);
+  b.transfer.cancel(base.id);
+  now += 101;
+  b.transfer.tick();
+  assert.equal(b.output.at(-1)[0], 12);
+});
+test("direct read ahead pauses on backpressure and cancellation wipes cached bytes", async () => {
+  let writable = true;
+  const sent = [];
+  const a = new Transfer(
+    (data) => {
+      sent.push(data.slice());
+      if (data[0] === 13) writable = false;
+    },
+    () => {},
+    () => writable,
+  );
+  a.direct = a.batchAcks = true;
+  a.offer(new File([new Uint8Array(32768 * 20).fill(8)], "a.bin"), "file");
+  const id = read(sent[0]).id;
+  a.receive(record(11, { id }));
+  for (let i = 0; i < 100 && !a.job?.slice; i++)
+    await new Promise((r) => setTimeout(r, 5));
+  const slice = a.job.slice;
+  assert.equal(slice.byteLength, 8 * 32768);
+  assert.equal(sent.length, 2);
+  assert.equal(slice[0], 0);
+  assert.equal(slice.at(-1), 8);
+  writable = true;
+  a.tick();
+  assert.equal(sent.length, 3);
+  a.cancel(id);
+  assert.ok(slice.every((b) => b === 0));
+});
 test("T06 / T15 cancellation drains in-flight chunks and rejects invalid FIN", () => {
   for (const cancel of [true, false]) {
     const b = endpoint();

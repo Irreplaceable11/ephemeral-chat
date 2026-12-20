@@ -140,13 +140,17 @@ impl Limits {
 
 pub async fn client(State(app): State<App>) -> Json<Value> {
     let policy = app.egress.policy();
-    Json(json!({
+    let mut data = json!({
         "fileMiB": app.limits.file_mib,
         "imageMiB": app.limits.image_mib,
         "targetKiB": policy.target_kib,
         "bulkKbps": policy.bulk_kbps,
         "paused": policy.level == Level::Overloaded,
-    }))
+    });
+    if let Some(Value::Object(settings)) = &app.direct {
+        data.as_object_mut().unwrap().extend(settings.clone());
+    }
+    Json(data)
 }
 
 // One FIFO waiter per writing socket. Allow one frame of burst after idle.

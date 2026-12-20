@@ -35,6 +35,14 @@ impl Config {
             if !matches!(
                 key,
                 "RELAY_ADDR"
+                    | "P2P_ENABLED"
+                    | "P2P_MAX_FILE_MIB"
+                    | "P2P_MAX_IMAGE_MIB"
+                    | "P2P_CONNECT_TIMEOUT_MS"
+                    | "STUN_ENABLED"
+                    | "STUN_ADDR"
+                    | "STUN_PUBLIC_URL"
+                    | "STUN_PUBLIC_URLS"
                     | "FRONTEND_ORIGIN"
                     | "TRUSTED_PROXY"
                     | "PROXY_HOPS"

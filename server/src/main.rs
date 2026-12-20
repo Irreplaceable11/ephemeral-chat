@@ -5,6 +5,7 @@ mod limits;
 mod origin;
 mod room;
 mod socket;
+mod stun;
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Path, State},
@@ -34,6 +35,7 @@ const MAX_IPS: usize = 16384;
 type Address = mpsc::Sender<room::Command>;
 type App = Arc<Service>;
 struct Service {
+    direct: Option<Value>,
     disable_create: bool,
     limits: limits::Limits,
     egress: limits::Egress,
@@ -134,6 +136,7 @@ impl Service {
         limits: limits::Limits,
     ) -> App {
         Arc::new(Self {
+            direct: None,
             disable_create,
             origin,
             index,
@@ -308,7 +311,8 @@ async fn serve(limits: limits::Limits, monitor: hardware::Monitor, config: confi
         (ip.parse().expect("invalid TRUSTED_PROXY"), hops)
     });
     let disable_create = config.get("DISABLE_CREATE").as_deref() == Some("1");
-    let app = Service::new(origin, index, proxy, disable_create, limits);
+    let mut app = Service::new(origin, index, proxy, disable_create, limits);
+    Arc::get_mut(&mut app).unwrap().direct = stun::start(&config);
     adaptive::start(app.clone(), monitor);
     let service = app.clone();
     tokio::spawn(async move {

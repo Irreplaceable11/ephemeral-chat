@@ -7,6 +7,45 @@ export const defaultLimits = {
 };
 export type Limits = typeof defaultLimits;
 
+// Pure parsing only. Resolving endpoints or constructing RTC objects here
+// would expose network information before consent.
+export function stunUrls(first: unknown, extra: unknown): string[] {
+  const urls = new Set<string>();
+  const rest =
+    typeof extra === "string" && extra.length <= 800 ? extra.split(",", 3) : [];
+  for (const entry of [first, ...rest]) {
+    if (typeof entry !== "string" || entry.length > 264) continue;
+    const value = entry.trim().toLowerCase();
+    const match = /^stun:(\[[a-f0-9:.]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/.exec(
+      value,
+    );
+    if (!match || (match[2] && (+match[2] === 0 || +match[2] > 65535)))
+      continue;
+    const host = match[1];
+    if (host.startsWith("[")) {
+      try {
+        new URL("https://" + host);
+      } catch {
+        continue;
+      }
+    } else if (
+      host.length > 253 ||
+      host
+        .split(".")
+        .some(
+          (label) =>
+            !label ||
+            label.length > 63 ||
+            label.startsWith("-") ||
+            label.endsWith("-"),
+        )
+    )
+      continue;
+    urls.add(value);
+  }
+  return [...urls];
+}
+
 export function parseLimits(data: Record<string, unknown>): Limits {
   function integer(key: string, max: number, min = 1) {
     const n = data[key];

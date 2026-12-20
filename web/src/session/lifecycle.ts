@@ -38,7 +38,18 @@ export function usePageLifecycle(
     },
     opts,
   );
-  window.addEventListener("online", resume, opts);
+  window.addEventListener(
+    "online",
+    () => {
+      network();
+      resume();
+    },
+    opts,
+  );
+  const connection = (navigator as Navigator & { connection?: EventTarget })
+    .connection;
+  // Two different networks may both report the same transport type.
+  connection?.addEventListener("change", network, opts);
   window.addEventListener("offline", network, opts);
   onUnmounted(() => {
     listeners.abort();
@@ -49,27 +60,36 @@ export function usePageLifecycle(
 
 export function useWakeLock(
   allowed: Ref<boolean>,
+  transferring: Ref<boolean>,
   warn: (message: "wakeFailed") => void,
 ) {
   const enabled = ref(false);
+  const held = ref(false);
   const supported = !!navigator.wakeLock;
+  // The manual switch and active transfer share one foreground-only lock.
   watch(
-    [enabled, allowed],
-    async ([want, visible], _, cleanup) => {
-      if (!supported || !want || !visible) return;
+    () => allowed.value && (enabled.value || transferring.value),
+    async (want, _, cleanup) => {
+      if (!supported || !want || document.hidden) return;
       let current = true;
       let handle: WakeLockSentinel | undefined;
       cleanup(() => {
         current = false;
+        held.value = false;
         void handle?.release().catch(() => {});
       });
       try {
         handle = await navigator.wakeLock.request("screen");
-        if (!current) return void handle.release().catch(() => {});
+        if (!current || document.hidden)
+          return void handle.release().catch(() => {});
+        if (handle.released) return warn("wakeFailed");
+        held.value = true;
         handle.addEventListener(
           "release",
           () => {
-            if (current && !document.hidden) warn("wakeFailed");
+            if (!current) return;
+            held.value = false;
+            if (!document.hidden) warn("wakeFailed");
           },
           { once: true },
         );
@@ -79,7 +99,7 @@ export function useWakeLock(
     },
     { flush: "sync" },
   );
-  return { enabled, supported };
+  return { enabled, supported, held };
 }
 
 export function useViewport(
