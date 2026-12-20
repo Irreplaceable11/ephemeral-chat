@@ -20,6 +20,13 @@ import { parseLimits } from "../limits.ts";
 type Reason = Extract<RoomEvent, { type: "ENDED" }>["reason"];
 type Control = Record<string, unknown>;
 const now = () => performance.now();
+// Local User Timing entries only. Names never contain session data.
+function measure(stage: string, start: number) {
+  performance.measure("pianyu:" + stage, { start });
+}
+let timer: ReturnType<typeof setInterval> | undefined;
+let openedAt = 0;
+let handshakeAt = 0;
 const abort = new AbortController();
 let sessionId = "",
   requestId = "",
@@ -34,6 +41,7 @@ let secret: Uint8Array,
   rs: Uint8Array | undefined,
   pending: Uint8Array | undefined;
 let socket: WebSocket | undefined, protocol: Protocol | undefined;
+let early: { ws: WebSocket; start: number; opened?: number } | undefined;
 let pendingCode: string | undefined;
 let ended = false,
   hidden = false,
@@ -122,6 +130,8 @@ function reset() {
   );
 }
 function detach() {
+  early?.ws.close();
+  early = undefined;
   const old = socket;
   socket = undefined;
   bound = false;
@@ -208,6 +218,7 @@ function incoming(frame: Uint8Array) {
     rs = pending;
     pending = undefined;
     secret.fill(0);
+    if (first) measure("handshake", handshakeAt);
     status("active");
     if (first && pendingCode) emit({ type: "SAFETY_CODE", code: pendingCode });
     pendingCode = undefined;
@@ -343,6 +354,7 @@ function control(raw: string) {
   sync(c, bound ? 1 : now() - started);
   if (!bound) {
     decode(c.resumeToken);
+    if (!token) measure(role === "A" ? "bind" : "join", openedAt);
     token = c.resumeToken as string;
     ticket = "";
     bound = true;
@@ -353,6 +365,7 @@ function control(raw: string) {
     reset();
     invite = "";
     epoch = c.epoch;
+    handshakeAt = now();
     status("handshake", now() + 10000);
     protocol = new Protocol(
       role,
@@ -378,20 +391,50 @@ function control(raw: string) {
   }
   if (!probe) unlock();
 }
+function openSocket() {
+  const url = new URL("/v1/ws", location.origin);
+  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(url, liveLimits ? ["room-limits-v1"] : []);
+  ws.binaryType = "arraybuffer";
+  return ws;
+}
+
+// No session frames are exchanged until the relay issues a validated ticket.
+function openWhileCreating() {
+  const start = now();
+  const ws = openSocket();
+  early = { ws, start };
+  ws.onopen = () => {
+    if (early?.ws === ws) early.opened = now();
+  };
+}
+
 function connect() {
   if (!alive() || socket) return;
   retryAt = Infinity;
   started = lastSeen = now();
   connectEnd = started + 5000;
-  const url = new URL("/v1/ws", location.origin);
-  url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-  const ws = (socket = new WebSocket(
-    url,
-    liveLimits ? ["room-limits-v1"] : [],
-  ));
-  ws.binaryType = "arraybuffer";
-  ws.onopen = () => {
+  // The relay only waits five seconds for the first frame. Keep a margin
+  // for delivery, and fall back without ever repeating POST /rooms.
+  const candidate = early;
+  early = undefined;
+  const reuse =
+    candidate &&
+    started - candidate.start < 4000 &&
+    candidate.ws.readyState <= WebSocket.OPEN;
+  if (!reuse) candidate?.ws.close();
+  const ws = (socket = reuse ? candidate.ws : openSocket());
+  const bind = () => {
     if (ws !== socket || !alive()) return;
+    openedAt = now();
+    if (!token) {
+      const open = reuse ? (candidate.opened ?? openedAt) : openedAt;
+      performance.measure("pianyu:ws-open", {
+        start: reuse ? candidate.start : started,
+        end: open,
+      });
+      measure("ws-wait", started);
+    }
     ws.send(
       JSON.stringify(
         token
@@ -402,6 +445,7 @@ function connect() {
       ),
     );
   };
+  ws.onopen = bind;
   ws.onclose = () => {
     if (ws === socket) retry();
   };
@@ -416,35 +460,54 @@ function connect() {
       end("protocol");
     }
   };
+  if (reuse && candidate.opened !== undefined) bind();
 }
+async function loadWasm() {
+  const start = now();
+  check(
+    isSecureContext &&
+      typeof WebAssembly === "object" &&
+      typeof crypto.getRandomValues === "function",
+  );
+  await init();
+  measure("wasm-init", start);
+}
+// Keep the in-flight promise. A failed speculative fetch is retried on click.
+let ready: Promise<void> | undefined = loadWasm();
+void ready.catch(() => {
+  ready = undefined;
+});
+
+async function fetchLimits() {
+  const start = now();
+  const response = await fetch("/v1/limits", {
+    signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
+    cache: "no-store",
+    credentials: "omit",
+  });
+  check(response.ok);
+  const config = parse(await response.text());
+  const limits = parseLimits(config);
+  measure("limits", start);
+  return { limits, live: config.paused !== undefined };
+}
+
 async function begin(cmd: Request) {
+  const start = now();
   status("connecting");
-  try {
-    check(
-      isSecureContext &&
-        typeof WebAssembly === "object" &&
-        typeof crypto.getRandomValues === "function",
-    );
-    await init();
-  } catch {
-    return end("unsupported");
-  }
-  try {
-    if (ended) return;
-    const response = await fetch("/v1/limits", {
-      signal: AbortSignal.any([abort.signal, AbortSignal.timeout(5000)]),
-      cache: "no-store",
-      credentials: "omit",
-    });
-    if (!response.ok) return end("configuration");
-    const config = parse(await response.text());
-    transfer.limits = parseLimits(config);
-    liveLimits = config.paused !== undefined;
-    if (ended) return;
-    emit({ type: "LIMITS", limits: transfer.limits });
-  } catch {
-    return end("configuration");
-  }
+  timer = setInterval(runTick, 20);
+  const [, config] = await Promise.all([
+    (ready ?? loadWasm()).then(
+      () => measure("wasm-wait", start),
+      () => end("unsupported"),
+    ),
+    fetchLimits().catch(() => end("configuration")),
+  ]);
+  if (ended || !config) return;
+  measure("prepare", start);
+  transfer.limits = config.limits;
+  liveLimits = config.live;
+  emit({ type: "LIMITS", limits: transfer.limits });
   try {
     if (cmd.type === "JOIN") {
       role = "B";
@@ -453,6 +516,7 @@ async function begin(cmd: Request) {
       secret = decode(cmd.secret);
     } else {
       secret = random(32);
+      openWhileCreating();
       started = now();
       const response = await fetch("/v1/rooms", {
         method: "POST",
@@ -474,6 +538,7 @@ async function begin(cmd: Request) {
       invite = c.invite as string;
       ticket = c.creatorTicket as string;
       sync(c, now() - started);
+      measure("rooms", started);
     }
     connect();
   } catch {
@@ -574,10 +639,10 @@ function tick() {
   if (t >= retryAt && !hidden) connect();
   if (phase === "active") transfer.tick();
 }
-const timer = setInterval(() => {
+function runTick() {
   try {
     tick();
   } catch {
     end("protocol");
   }
-}, 20);
+}

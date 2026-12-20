@@ -1,4 +1,4 @@
-import { computed, onUnmounted, ref } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { i18n } from "../i18n";
 import type { MessageKey } from "../messages";
 import type { Command, Phase, Response, Request, Offer } from "../shared";
@@ -7,7 +7,7 @@ import { MiB } from "./images";
 import { defaultLimits } from "../limits";
 import workerUrl from "../worker/index.ts?worker&url";
 
-function createWorker() {
+function trustedWorkerUrl() {
   const trusted = (
     window as Window & {
       trustedTypes?: {
@@ -21,11 +21,10 @@ function createWorker() {
   const policy = trusted?.createPolicy("room-worker", {
     createScriptURL: () => workerUrl,
   });
-  const url = policy
-    ? (policy.createScriptURL(workerUrl) as string)
-    : workerUrl;
-  return new Worker(url, { type: "module" });
+  return policy ? (policy.createScriptURL(workerUrl) as string) : workerUrl;
 }
+// Reuse the Trusted Types policy if a speculative load fails.
+let scriptUrl: string | undefined;
 
 export type Entry = {
   id: string;
@@ -77,6 +76,9 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const { enabled, supported } = useWakeLock(canWake, warn);
   let dead = false;
   let worker: Worker | undefined;
+  let clickedAt = 0;
+  let waitingForWorker = false;
+  let firstInvite = true;
   let seq = 0;
   let sessionId = "";
   let pending = "";
@@ -97,7 +99,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     noticeTimer = window.setTimeout(() => (alert.value = undefined), 4500);
   }
   function post(command: Command) {
-    if (!worker || dead) return "";
+    if (!worker || !sessionId || dead) return "";
     const requestId = String(++seq);
     worker.postMessage({
       ...command,
@@ -109,7 +111,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
   }
   function finish(reason: MessageKey = "local", acknowledged = false) {
     if (dead) return;
-    if (worker && !acknowledged) {
+    if (worker && sessionId && !acknowledged) {
       const target = worker;
       const timer = window.setTimeout(() => target.terminate(), 500);
       target.onmessage = ({ data }: MessageEvent<Response>) => {
@@ -195,6 +197,10 @@ export function useRoom(invite: string, takeSecret: () => string) {
         break;
       case "STATUS": {
         const now = performance.now();
+        if (waitingForWorker) {
+          waitingForWorker = false;
+          performance.measure("pianyu:worker-response", { start: clickedAt });
+        }
         if (!paired && (e.epoch > 0 || e.phase === "handshake")) {
           paired = true;
           deadline = 0;
@@ -228,6 +234,14 @@ export function useRoom(invite: string, takeSecret: () => string) {
         break;
       case "INVITE":
         if (!paired) link.value = e.url;
+        if (!paired && firstInvite) {
+          firstInvite = false;
+          const received = performance.now();
+          void nextTick(() => {
+            performance.measure("pianyu:invite-dom", { start: received });
+            performance.measure("pianyu:create-total", { start: clickedAt });
+          });
+        }
         break;
       case "TEXT": {
         append({
@@ -276,14 +290,36 @@ export function useRoom(invite: string, takeSecret: () => string) {
         });
     }
   }
+  function ensureWorker() {
+    if (worker) return;
+    const target = new Worker((scriptUrl ??= trustedWorkerUrl()), {
+      type: "module",
+    });
+    worker = target;
+    target.onerror = target.onmessageerror = () => {
+      if (target !== worker) return;
+      if (sessionId) return finish("lost");
+      target.terminate();
+      worker = undefined;
+    };
+    target.onmessage = receive;
+  }
+  onMounted(() => {
+    if (dead || document.hidden) return;
+    try {
+      ensureWorker();
+    } catch {
+      // A failed preload must not end an unstarted session. Retry on click.
+    }
+  });
   function start() {
-    if (worker || dead) return;
+    if (sessionId || dead) return;
+    clickedAt = performance.now();
+    waitingForWorker = true;
     phase.value = "connecting";
     try {
       sessionId = crypto.randomUUID();
-      worker = createWorker();
-      worker.onerror = worker.onmessageerror = () => finish("lost");
-      worker.onmessage = receive;
+      ensureWorker();
       clock = window.setInterval(tick, 250);
       post(invite ? { type: "JOIN", invite, secret } : { type: "CREATE" });
       secret = "";
@@ -292,7 +328,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     }
   }
   function hide() {
-    if (!worker) return;
+    if (!sessionId || dead) return;
     masked.value = true;
     pending = "hidden";
     clearTimeout(checkingTimer);
@@ -301,7 +337,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const resume = usePageLifecycle(
     hide,
     () => {
-      if (!worker || (pending && pending !== "hidden")) return;
+      if (!sessionId || dead || (pending && pending !== "hidden")) return;
       tick();
       if (dead) return;
       masked.value = true;
@@ -313,7 +349,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     () => post({ type: "NETWORK_HINT" }),
   );
   function recheck() {
-    if (!worker || dead) return;
+    if (!sessionId || dead) return;
     masked.value = true;
     resume();
   }

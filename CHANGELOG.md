@@ -1,5 +1,43 @@
 # 更新日志 · Changelog
 
+## v0.3.1
+
+### 🇨🇳 中文更新日志
+
+#### 创建与加入聊天
+
+- 页面打开后，浏览器提前加载 Worker 和 WASM。点击创建或加入后，客户端在等待 WASM 就绪的同时获取服务器配置。预热期间不会创建房间、生成会话密钥或连接 WebSocket。
+- 创建房间时，客户端同时发起建房请求和 WebSocket 连接。收到并校验票据后才绑定房间。若预连接已失效，客户端使用同一张票据重新连接，避免重复建房。
+- 可在浏览器的性能工具中查看以 `pianyu:` 开头的阶段耗时。这些计时只保留在当前页面和 Worker 中，不包含邀请链接、密钥或消息，也不会上传。
+
+#### 构建与部署
+
+- 使用 Binaryen 优化 WASM，并为带哈希的 JS、CSS 和 WASM 生成 Brotli 预压缩文件。发布包中的 `web/SHA256SUMS` 覆盖原文件和预压缩文件。
+- Nginx 示例开启 HTTP/2、Gzip 和带哈希静态资源的一年缓存。HTML、邀请页、API 和错误响应继续使用 `no-store`。安装并加载静态 Brotli 模块后，可按示例启用 `brotli_static`。
+
+#### 从 v0.3.0 升级
+
+保留现有的 `relay.env`，将完整的 `web/` 目录与对应的发布包一起更新。合并 Nginx 示例时保留自己的域名、证书和站点路径，运行 `nginx -t` 后再重载。中转协议未变，重启中转会结束已有房间。
+
+---
+
+### 🇺🇸 English Changelog
+
+#### Creating and joining chats
+
+- The browser preloads the Worker and WASM when the page opens. After you click Create or Join, the client fetches server limits while WASM finishes loading. Preloading does not create a room, generate session keys or open a WebSocket.
+- Room creation and WebSocket setup now run in parallel. The client waits for a validated ticket before binding the room. If the early connection expires, the client reconnects with the same ticket without creating a second room.
+- Browser performance tools show local timings prefixed with `pianyu:`. These entries stay in the page and Worker, contain no invitation links, keys or messages, and are never uploaded.
+
+#### Build and deployment
+
+- The build optimizes WASM with Binaryen and precompresses hashed JS, CSS and WASM assets with Brotli. The release includes checksums for both representations in `web/SHA256SUMS`.
+- The Nginx example enables HTTP/2, Gzip and one year of caching for hashed assets. HTML, invitation pages, API responses and errors retain `no-store`. Enable `brotli_static` after installing and loading the static Brotli module.
+
+#### Upgrading from v0.3.0
+
+Keep your existing `relay.env` and deploy the complete `web/` directory from the matching archive. Preserve your domain, certificate paths and document root when merging the Nginx example. Run `nginx -t` before reloading. The relay protocol is unchanged. Restarting the relay ends active rooms.
+
 ## v0.3.0
 
 ### 🇨🇳 中文更新日志

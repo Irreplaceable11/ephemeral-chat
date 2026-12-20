@@ -68,7 +68,28 @@ try {
   await language(b).selectOption("zh-CN");
   console.log("PASS browser language, saved preference and reset");
   await a.emulateMedia({ colorScheme: "light" });
+  // Hold the speculative download across the click. Limits must not wait for it.
+  const context = a.context();
+  const calls = [];
+  context.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === "/v1/limits" || path === "/v1/rooms") calls.push(path);
+  });
+  let release;
+  const gate = new Promise((resolve) => (release = resolve));
+  const wasm = /\.wasm(?:\?|$)/;
+  const requested = context.waitForEvent("request", (r) => wasm.test(r.url()));
+  await context.route(wasm, async (route) => {
+    await gate;
+    await route.continue();
+  });
   await a.goto(origin);
+  await requested;
+  const preheated = a.workers()[0];
+  await a.evaluate(() => {
+    dispatchEvent(new Event("offline"));
+    dispatchEvent(new Event("online"));
+  });
   const theme = (p) => p.getByRole("combobox", { name: "主题" });
   const expectTheme = (p, value) =>
     p.locator('html[data-theme="' + value + '"] .theme-picker').waitFor();
@@ -110,8 +131,52 @@ try {
   await a.emulateMedia({ colorScheme: "light" });
   await a.emulateMedia({ colorScheme: "dark" });
   await expectTheme(a, "light");
+  assert.deepEqual(calls, []);
+  const gotLimits = context.waitForEvent("response", (r) =>
+    r.url().endsWith("/v1/limits"),
+  );
   await click(a, "创建临时聊天");
-  await a.locator("aside").waitFor();
+  await gotLimits;
+  assert.deepEqual(calls, ["/v1/limits"]);
+  release();
+  await button(a, "复制链接").waitFor();
+  await context.unroute(wasm);
+  assert.equal(a.workers()[0], preheated);
+  assert.deepEqual(calls, ["/v1/limits", "/v1/rooms"]);
+  assert.equal(
+    await a.evaluate(
+      () => performance.getEntriesByName("pianyu:create-total").length,
+    ),
+    1,
+  );
+  const stages = await preheated.evaluate(() =>
+    Object.fromEntries(
+      performance
+        .getEntriesByType("measure")
+        .map(({ name, startTime, duration }) => [
+          name,
+          { startTime, duration },
+        ]),
+    ),
+  );
+  for (const stage of [
+    "wasm-init",
+    "limits",
+    "prepare",
+    "rooms",
+    "ws-open",
+    "ws-wait",
+    "bind",
+  ])
+    assert.ok(stages["pianyu:" + stage], stage);
+  const rooms = stages["pianyu:rooms"];
+  assert.ok(stages["pianyu:ws-open"].startTime <= rooms.startTime);
+  assert.ok(
+    stages["pianyu:bind"].startTime >= rooms.startTime + rooms.duration,
+  );
+  console.log(
+    "PASS idle preload, concurrent limits, worker reuse and local timings",
+  );
   await theme(a).selectOption("system");
   await expectTheme(a, "dark");
   await click(a, "显示链接");

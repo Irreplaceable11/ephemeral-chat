@@ -111,6 +111,12 @@ npm run preview
 
 **2. 配置 Nginx。** 将包内的 `nginx.conf.example` 复制到 Nginx 的 `http {}` 内会加载的位置，例如 `/etc/nginx/conf.d/pianyu.conf`。替换所有 `chat.example.org`、证书路径和 `root`。示例假设解压在 `/srv` 下，Nginx 需能读取 `/srv/ephemeral-chat/web`。启用 `http_auth_request_module`，并在 `http {}` 中加载 `mime.types`。示例关闭了站点的访问和错误日志，以免记录邀请路径。
 
+仓库中的 Nginx 示例已开启 Gzip，可压缩 JavaScript、CSS 和 WebAssembly（WASM）。浏览器可缓存 `/assets/` 下文件名带 8 位构建哈希的 JS、CSS 和 WASM 一年。更新这些文件时，请一并部署构建生成的新文件名和对应的 HTML。HTML、邀请页和 API 响应仍使用 `Cache-Control: no-store`，API 不启用 Gzip。
+
+示例使用 `listen 443 ssl http2;`，需要 Nginx 的 HTTP/2 模块。使用 Nginx 1.25.1 及以上版本时，改用 `listen 443 ssl;` 和单独一行 `http2 on;`。WebSocket 仍通过 HTTP/1.1 升级。
+
+构建时会为带哈希的静态资源生成 Brotli 预压缩文件（`.br`）。若 Nginx 已加载 `ngx_http_brotli_static_module`，取消示例中 `brotli_static on;` 的注释即可。保留 Gzip 作为回退，并将 `.br` 文件和原文件一起部署。浏览器仍请求原文件名，解压后校验内容。
+
 自行构建时，仓库里的模板是 [server/relay.env.example](server/relay.env.example) 和 [server/nginx.conf.example](server/nginx.conf.example)，静态目录为 `web/dist/`。
 
 下面三行是完整配置中的关键部分。第一行保留外部域名和端口，第二行说明用户通过 HTTPS 访问，第三行用 Nginx 实际看到的用户 IP 覆盖来路不明的转发地址。

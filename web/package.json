@@ -1,7 +1,7 @@
 {
   "name": "ephemeral-chat",
   "private": true,
-  "version": "0.3.0",
+  "version": "0.3.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -22,6 +22,7 @@
     "@types/node": "24.19.5",
     "@types/qrcode": "1.5.6",
     "@vitejs/plugin-vue": "6.1.1",
+    "binaryen": "132.0.0",
     "playwright": "1.66.0",
     "prettier": "3.10.3",
     "typescript": "5.9.3",

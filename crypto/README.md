@@ -16,13 +16,14 @@
 ```bash
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --locked --version 0.2.114
+npm ci --prefix web
 bash crypto/build.sh
 cargo test --locked --manifest-path crypto/Cargo.toml
 cargo clippy --manifest-path crypto/Cargo.toml --all-targets --locked -- -D warnings
 node crypto/test-wasm.mjs
 ```
 
-本次 Windows Rust 1.97.1 与 wasm-bindgen 0.2.114 编译的 room_crypto_bg.wasm 的 SHA-256 为 `68c434a77011f5c9e1b9677b57b22d07bec585c26dd75c3d2da60698a386a635`。重新构建后用 build.sh 输出核对。Node 测试使用 24.11.1。
+构建脚本在 wasm-bindgen 之后运行 web 锁文件固定版本的 Binaryen `wasm-opt -Oz`。仓库中的优化版 room_crypto_bg.wasm 的 SHA-256 为 `e39452f146993ab71defed52b8b6606700d73330f6614c83068d649a64ffa05a`。不同工具链编译的字节可能不同，请核对 build.sh 输出并运行上述协议测试。
 
 Rust 测试包含 [Cacophony 向量](https://github.com/centromere/cacophony/blob/master/vectors/cacophony.txt)、record-v2 两条记录、加入与续连派生、两种 READY 顺序、并发收发、错误上下文、错误 PSK、篡改、跳号和重放。Node 测试运行实际 WASM，先走随机握手，再逐字节对照 reference.json 的七帧、核对码与 RS。固定输入只用于测试。
 

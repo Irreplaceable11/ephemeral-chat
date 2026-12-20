@@ -111,6 +111,12 @@ Write one unquoted `KEY=value` per line, with comments on separate lines startin
 
 **2. Configure Nginx.** Copy the bundled `nginx.conf.example` to a file included by the `http {}` block, such as `/etc/nginx/conf.d/pianyu.conf`. Replace every occurrence of `chat.example.org`, both certificate paths and the `root` path. The example assumes extraction under `/srv`. Nginx needs read access to `/srv/ephemeral-chat/web`, the `http_auth_request_module` module and `mime.types` included in `http {}`. The example disables site access and error logs to keep invitation paths private.
 
+The repository’s Nginx example enables Gzip for JavaScript, CSS and WebAssembly (WASM). Browsers can cache JS, CSS and WASM files under `/assets/` for one year when their names include an eight-character build hash. Deploy the new hashed filenames and matching HTML together on each update. HTML, invitation pages and API responses keep `Cache-Control: no-store`. Gzip is disabled for the API.
+
+The example uses `listen 443 ssl http2;` and requires the Nginx HTTP/2 module. On Nginx 1.25.1 or later, use `listen 443 ssl;` and a separate `http2 on;` directive. WebSocket upgrades still use HTTP/1.1.
+
+The build generates precompressed Brotli files (`.br`) for hashed assets. If Nginx has loaded `ngx_http_brotli_static_module`, uncomment `brotli_static on;` in the example. Keep Gzip as a fallback and deploy the `.br` files alongside the originals. Browsers request the original URLs and verify integrity after decompression.
+
 For source builds, use [server/relay.env.example](server/relay.env.example) and [server/nginx.conf.example](server/nginx.conf.example) from the repository and serve `web/dist/`.
 
 These three lines preserve the browser-facing host and port, report the external scheme and replace any incoming address list with the IP Nginx sees.

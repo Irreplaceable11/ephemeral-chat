@@ -28,10 +28,10 @@ jobs:
           rustup target add wasm32-unknown-unknown
           rustup component add clippy
           cargo install wasm-bindgen-cli --locked --version 0.2.114
+          npm ci --prefix web
           bash crypto/build.sh
       - name: Test and build web
         run: |
-          npm ci --prefix web
           bash check.sh
       - name: Build Linux x86-64 relay
         run: cargo build --locked --release --manifest-path server/Cargo.toml
