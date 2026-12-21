@@ -81,9 +81,65 @@ npm run preview
 
 直连一次传一个附件，默认文件上限 100 MiB、处理后图片上限 15 MiB。接收时本页附件合计最多 100 MiB，请先保存并释放旧附件。浏览器可能使用临时存储保存 Blob。低内存设备建议降低上限。
 
-配置使用 [relay.env](server/relay.env.example) 或环境变量。未配置 STUN 时仅使用主机候选。自建时设置 `STUN_ENABLED=true`、`STUN_ADDR=0.0.0.0:3478`、`STUN_PUBLIC_URL=stun:chat.example.org:3478`，域名换成自己的地址。主机防火墙和云安全组都要允许 UDP 3478 入站。TCP 8787 仍仅监听本机。使用可信外部 STUN 时仅设置公开 URL，关闭本地监听。无默认第三方服务、无 TURN，无需改动 Nginx。详见[协议和部署风险](docs/p2p.md)及[本地测试记录](docs/p2p-tests.md)。
+### 开启直连和自建 STUN
 
-可设置 `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`，与原地址合并去重后最多 4 个。授权前展示服务列表，各服务可看到来源地址和端口。协商默认等待 8 秒，单个地址失败时继续检查其余路径。
+直连和内置 STUN 默认都关闭。只需局域网直连时，设置 `P2P_ENABLED=true` 即可。跨网络使用时，STUN 可帮助浏览器发现公网映射。它不转发文件，也不能保证穿透所有网络。片语没有内置 TURN 或默认第三方 STUN。
+
+下面的配置适用于自建 IPv4 STUN。先备份正在使用的 `relay.env`，按键更新以下各项，保留原来的代理和带宽配置。Release 包的模板是程序旁的 `relay.env.example`，源码模板见 [server/relay.env.example](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/server/relay.env.example)。将 `chat.example.org` 换成能直接到达 STUN 主机的域名。
+
+```ini
+P2P_ENABLED=true
+P2P_MAX_FILE_MIB=100
+P2P_MAX_IMAGE_MIB=15
+P2P_CONNECT_TIMEOUT_MS=8000
+STUN_ENABLED=true
+STUN_ADDR=0.0.0.0:3478
+STUN_PUBLIC_URL=stun:chat.example.org:3478
+```
+
+- 上例采用默认直连上限。文件可设 1–100 MiB，处理后的图片可设 1–15 MiB，协商超时可设 3000–30000 毫秒。任一值越界或格式错误会关闭直连入口，中转仍可用。
+- 内置监听与地址发布相互独立。使用可信外部 STUN 时，设置 `STUN_ENABLED=false` 并填写外部 `STUN_PUBLIC_URL`，本机无需开放 UDP 端口。多个地址可用 `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`，与单地址合并去重后最多 4 个。单个地址失败时仍会检查其余路径。双方授权前可查看服务列表，授权后各服务可见来源地址和端口。
+
+### 保护公网 STUN 端口
+
+内置 STUN 只处理 Binding 请求。每秒全局最多处理 256 个包，每个 IPv4 地址或 IPv6 /64 前缀最多 12 个包。伪造来源的 UDP 请求仍可能造成反射。先在网络边界配置源地址校验和限流，再在主机防火墙和云安全组允许 **UDP 3478** 入站。若主机位于 NAT 后，还需将该 UDP 端口映射到主机。无需修改 Nginx，TCP 8787 继续只监听本机。
+
+使用 nftables 且 IPv4 回程路径对称时，可将下列规则合入现有持久化配置。它们只过滤发往 UDP 3478 的流量，不会替你开放端口。多网卡或非对称路由环境请先核对[反向路径检查](https://netfilter.org/projects/nftables/manpage.html)，以免丢弃正常流量。
+
+```nft
+table ip pianyu_stun {
+    chain incoming {
+        type filter hook input priority -5; policy accept;
+        iifname != "lo" udp dport 3478 fib saddr . iif oif missing counter drop
+        iifname != "lo" udp dport 3478 limit rate over 256/second burst 256 packets counter drop
+    }
+}
+```
+
+将示例保存为 `pianyu-stun.nft`，用 `sudo nft -c -f pianyu-stun.nft` 检查语法。确认表名未占用后，可用 `sudo nft -f pianyu-stun.nft` 临时加载，执行 `sudo nft list table ip pianyu_stun` 查看丢包计数。不要清空已有规则。若无法防护公网监听，可改用可信外部 STUN。
+
+### 应用配置并验证
+
+**重启中转会结束现有房间。** 等会话结束后再操作。进程环境变量优先于配置文件。以下示例假设 systemd 服务名为 `ephemeral-chat.service`，启动参数包含 `--config relay.env`。手动部署时，在程序目录重新运行 `./ephemeral-relay --config relay.env` 即可，无需重建网页。
+
+```sh
+sudo systemctl restart ephemeral-chat.service
+sudo systemctl is-active ephemeral-chat.service
+sudo ss -lunp 'sport = :3478'
+curl -fsS https://chat.example.org/v1/limits
+```
+
+1. 自建时确认 UDP 3478 由 `ephemeral-relay` 监听。上例的接口响应应包含 `p2pFile: 100`、`p2pImage: 15`、`p2pTimeout: 8000` 和 `stun: "stun:chat.example.org:3478"`。接口只说明已下发配置。
+2. 在外网使用 [coturn 的 STUN 客户端](https://manpages.debian.org/bookworm/coturn/turnutils_stunclient.1.en.html)执行 `turnutils_stunclient -p 3478 192.0.2.10`，将示例 IP 换成 STUN 域名解析出的公网 IPv4 地址。确认收到客户端的映射地址。
+3. 用两个不同网络的设备刷新页面并进入新房间。保持双方页面在前台，核对安全码，依次点击「中转 · 直连」「请求直连」，对方点击「同意直连」。看到「P2P 直连」或「P2P ×2」后，传一个小文件并核对内容。关闭直连后确认文字仍能送达。
+
+| 现象 | 排查方法 |
+| --- | --- |
+| 没有直连入口 | 检查两端版本、公开接口的 `p2pFile`、实际配置路径和环境变量。检查数值范围及服务日志。 |
+| 接口有地址但没有映射 | 查看 `sudo journalctl -u ephemeral-chat.service -n 50 --no-pager`。绑定失败时聊天仍可用。核对端口占用、DNS、UDP 转发和两层防火墙。仅监听 IPv4 时避免发布不可达的 AAAA 记录。 |
+| 已取得映射但协商超时 | 改用另一网络重试。受限 NAT 或 UDP 策略可能阻止直连。只有一条连接也能传输，直连不可用时可按中转上限重新发送。 |
+
+回退时恢复备份并重启。若手动关闭，需同时设 `P2P_ENABLED=false` 和 `STUN_ENABLED=false`，删除公开地址配置，重启后撤销专用的 UDP 放行或转发规则。详见[协议和部署风险](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/docs/p2p.md)及[本地测试记录](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/docs/p2p-tests.md)。
 
 ## 消息与中转附件
 

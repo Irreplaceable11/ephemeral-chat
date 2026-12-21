@@ -81,9 +81,65 @@ Text, signaling, receipts for text and room controls stay on WebSocket. Select t
 
 Direct limits default to one file up to 100 MiB or a processed image up to 15 MiB, with a 100 MiB retained attachment budget. Save and release earlier files first. Browsers may use temporary storage for Blobs. Use lower limits on memory-constrained devices.
 
-Enable the feature in [relay.env](server/relay.env.example) or via environment variables. Leave STUN unset for host candidates only. For self-hosting set `STUN_ENABLED=true`, `STUN_ADDR=0.0.0.0:3478` and `STUN_PUBLIC_URL=stun:chat.example.org:3478` with your own DNS name. Allow inbound UDP 3478 in both host and cloud firewalls. Keep TCP 8787 private. For an external trusted STUN server set only its public URL and leave the local listener off. No TURN, third-party default or Nginx changes. See [protocol and operational risks](docs/p2p.md) and [local test results](docs/p2p-tests.md).
+### Enable direct transfers and self-hosted STUN
 
-For several trusted endpoints, use `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`. Up to four distinct endpoints including the legacy URL are shown before consent. Each can observe the source address and port. The default setup timeout is 8 seconds. A single endpoint failure leaves other paths available for testing.
+Both features default to off. For LAN transfers, set `P2P_ENABLED=true` to try host candidates alone. Across networks, STUN helps browsers discover public mappings. It does not carry file data or guarantee connectivity. Pianyu has no built-in TURN or default third-party STUN service.
+
+For self-hosted IPv4 STUN, back up the active `relay.env` and update the settings below. Keep existing proxy and bandwidth settings. The release ships `relay.env.example` next to the executable. The [source template](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/server/relay.env.example) is also available. Replace `chat.example.org` with a hostname that routes directly to the STUN host.
+
+```ini
+P2P_ENABLED=true
+P2P_MAX_FILE_MIB=100
+P2P_MAX_IMAGE_MIB=15
+P2P_CONNECT_TIMEOUT_MS=8000
+STUN_ENABLED=true
+STUN_ADDR=0.0.0.0:3478
+STUN_PUBLIC_URL=stun:chat.example.org:3478
+```
+
+- The example uses the default direct limits. The valid ranges are 1–100 MiB per file, 1–15 MiB per processed image and 3000–30000 ms for setup. A malformed or out-of-range number disables direct transfers. The relay remains available.
+- The listener and published URLs are independent. For trusted external STUN, set `STUN_ENABLED=false` and supply the external `STUN_PUBLIC_URL`. No local UDP port is needed. For multiple endpoints use `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`. The combined list includes up to four distinct addresses. If one fails, the browser can try other paths. Both people see the endpoints before consent. After consent, each endpoint can see the source address and port.
+
+### Protect the public STUN port
+
+The built-in listener handles Binding requests only. It processes up to 256 packets per second globally and 12 per IPv4 address or IPv6 /64 prefix. Spoofed UDP requests can still cause reflection. Configure source address validation and rate limits at the network edge before allowing inbound **UDP 3478** in the host and cloud firewalls. Forward that UDP port if the server is behind NAT. Keep TCP 8787 on loopback. No Nginx changes are needed.
+
+For nftables hosts with symmetric IPv4 routing, you can integrate these rules into your persistent configuration. They filter traffic to UDP 3478 without opening the port. On multihomed hosts or asymmetric routes, review the [reverse path check](https://netfilter.org/projects/nftables/manpage.html) first to avoid dropping legitimate traffic.
+
+```nft
+table ip pianyu_stun {
+    chain incoming {
+        type filter hook input priority -5; policy accept;
+        iifname != "lo" udp dport 3478 fib saddr . iif oif missing counter drop
+        iifname != "lo" udp dport 3478 limit rate over 256/second burst 256 packets counter drop
+    }
+}
+```
+
+Save the example as `pianyu-stun.nft` and check it with `sudo nft -c -f pianyu-stun.nft`. If the table name is unused, load it temporarily with `sudo nft -f pianyu-stun.nft` and inspect drop counters with `sudo nft list table ip pianyu_stun`. Keep existing firewall rules intact. If you cannot protect a public listener, consider trusted external STUN.
+
+### Apply and verify
+
+**Restarting the relay ends active rooms.** Wait until sessions have finished. Process environment variables take precedence over the file. The example assumes a systemd unit named `ephemeral-chat.service` started with `--config relay.env`. For a manual deployment, restart `./ephemeral-relay --config relay.env` in the application directory. No frontend rebuild is needed.
+
+```sh
+sudo systemctl restart ephemeral-chat.service
+sudo systemctl is-active ephemeral-chat.service
+sudo ss -lunp 'sport = :3478'
+curl -fsS https://chat.example.org/v1/limits
+```
+
+1. For self-hosted STUN, check that `ephemeral-relay` owns UDP 3478. With the example settings the API should report `p2pFile: 100`, `p2pImage: 15`, `p2pTimeout: 8000` and `stun: "stun:chat.example.org:3478"`. This confirms what clients receive.
+2. From an external network, run `turnutils_stunclient -p 3478 192.0.2.10` with [coturn’s STUN client](https://manpages.debian.org/bookworm/coturn/turnutils_stunclient.1.en.html). Replace the example IP with the public IPv4 address of your STUN hostname. Check that the response contains the client’s mapped address.
+3. Refresh two devices on different networks and join a new room. Keep both pages visible and compare safety codes. Select **Relay · Go direct** and **Request P2P**. The other person selects **Allow P2P**. Once **P2P** or **P2P ×2** appears, transfer a small file and compare its contents. Disconnect P2P and verify text delivery.
+
+| Symptom | What to check |
+| --- | --- |
+| No direct transfer button | Check both client versions, `p2pFile` in the public API response, the active config path, environment overrides, numeric limits and service logs. |
+| URL advertised but no mapping | Run `sudo journalctl -u ephemeral-chat.service -n 50 --no-pager`. Chat can work even if binding fails. Check port conflicts, DNS, UDP forwarding and both firewalls. Avoid unreachable AAAA records for IPv4-only listeners. |
+| Setup times out despite a mapping | Try a different network. Restrictive NAT or UDP policies may block direct transfers. One connection is sufficient. If neither works, resend within relay limits. |
+
+To roll back, restore the backup and restart. To disable both features manually, set `P2P_ENABLED=false` and `STUN_ENABLED=false`, remove the public URLs, restart and revoke dedicated UDP access or forwarding rules. See [protocol and operational risks](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/docs/p2p.md) and [local test results](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/docs/p2p-tests.md).
 
 ## Messages and relay attachments
 
