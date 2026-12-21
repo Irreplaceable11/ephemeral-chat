@@ -40,6 +40,53 @@ test("a slow full queue shrinks, resumes and recovers after two fast drains", (t
   assert.equal(peer.pending.length, 0);
 });
 
+test("sustained backlog below the high mark shrinks without losing the next wakeup", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const peer = new Peer({ post() {} });
+  const dc = peer.dc = {
+    readyState: "open",
+    bufferedAmount: 0,
+    bufferedAmountLowThreshold: 65536,
+    send(frame) { this.bufferedAmount += frame.byteLength; },
+  };
+  const frame = () => peer.frame("", new ArrayBuffer(16384));
+  for (let n = 0; n < 6; n++) frame();
+  now = 900;
+  dc.bufferedAmount = 65536;
+  peer.drained(dc);
+  frame();
+  now = 1800;
+  frame();
+  assert.equal(dc.bufferedAmountLowThreshold, 65536);
+  now = 1900;
+  frame();
+  assert.equal(dc.bufferedAmountLowThreshold, 16384);
+  assert.equal(peer.pending.length, 1);
+  dc.bufferedAmount = 16384;
+  peer.drained(dc);
+  assert.equal(peer.pending.length, 0);
+  assert.equal(dc.bufferedAmount, 32768);
+});
+
+test("continuous fast refills above the low mark do not imply a slow path", (t) => {
+  let now = 0;
+  t.mock.method(performance, "now", () => now);
+  const peer = new Peer({ post() {} });
+  const dc = peer.dc = {
+    readyState: "open",
+    bufferedAmount: 65536,
+    bufferedAmountLowThreshold: 65536,
+    send(frame) { this.bufferedAmount += frame.byteLength; },
+  };
+  for (; now <= 2500; now += 25) {
+    dc.bufferedAmount = 81920;
+    peer.frame("", new ArrayBuffer(16384));
+    assert.equal(dc.bufferedAmountLowThreshold, 65536);
+  }
+  assert.equal(peer.pending.length, 0);
+});
+
 test("STUN stays opt-in, preserves legacy endpoints, deduplicates and bounds", () => {
   assert.deepEqual(stunUrls("", undefined), []);
   assert.deepEqual(stunUrls("stun:a.example:3478", undefined), [

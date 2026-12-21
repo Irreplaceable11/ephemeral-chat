@@ -15,11 +15,23 @@ async (page) => {
         p.setDefaultTimeout(18000);
         await p.addInitScript((scenario) => {
           window.connections = [];
-          if (scenario === "tamper") {
+          const disrupt = ["tamper", "tamper-extra", "both-down"].includes(
+            scenario,
+          );
+          if (disrupt) {
             const send = RTCDataChannel.prototype.send;
             RTCDataChannel.prototype.send = function (data) {
-              if (data instanceof ArrayBuffer && data.byteLength > 1024) {
+              if (
+                data instanceof ArrayBuffer &&
+                data.byteLength > 1024 &&
+                (scenario !== "tamper-extra" || this === window.second)
+              ) {
                 RTCDataChannel.prototype.send = send;
+                if (scenario === "both-down") {
+                  window.interrupted = true;
+                  for (const pc of window.connections) pc.close();
+                  throw Error("both paths lost");
+                }
                 new Uint8Array(data)[data.byteLength - 1] ^= 1;
                 window.corrupted = true;
               }
@@ -41,6 +53,11 @@ async (page) => {
             constructor(options) {
               super(options);
               window.connections.push(this);
+            }
+            createDataChannel(...args) {
+              const dc = super.createDataChannel(...args);
+              if (this === window.connections[1]) window.second = dc;
+              return dc;
             }
             setRemoteDescription(desc) {
               if (scenario === "fingerprint") {
@@ -77,7 +94,12 @@ async (page) => {
         await click(b, "dialog .primary");
         if (scenario !== "fingerprint") {
           await text("P2P");
-          if (scenario === "tamper") {
+          await both((p) =>
+            p.waitForFunction(
+              () => performance.getEntriesByName("pianyu:dual").length === 1,
+            ),
+          );
+          if (["tamper", "tamper-extra", "both-down"].includes(scenario)) {
             await a.locator("input[type=file]:not([accept])").setInputFiles({
               name: "integrity.bin",
               mimeType: "application/octet-stream",
@@ -87,7 +109,9 @@ async (page) => {
             await click(b, ".transfer .primary");
             await text("中转");
             if (
-              !(await a.evaluate(() => window.corrupted)) ||
+              !(await a.evaluate(
+                () => window.corrupted || window.interrupted,
+              )) ||
               (await b.locator("article .attachment").count())
             )
               throw Error("corrupt file accepted");
@@ -129,7 +153,12 @@ async (page) => {
         !checks.every(
           ([count, closed]) =>
             closed &&
-            count === (["cancel", "withdraw"].includes(scenario) ? 0 : 1),
+            count ===
+              (["cancel", "withdraw"].includes(scenario)
+                ? 0
+                : scenario === "fingerprint"
+                  ? 1
+                  : 2),
         )
       )
         throw Error("connection cleanup");
@@ -145,9 +174,11 @@ async (page) => {
     "withdraw",
     "fingerprint",
     "tamper",
+    "tamper-extra",
+    "both-down",
     "resume",
     "destroy",
   ])
     passed.push(await run(scenario));
   return passed;
-}
+};

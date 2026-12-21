@@ -110,7 +110,20 @@ function signal(s: Signal, out: boolean) {
     return;
   } else if (
     id !== direct?.id ||
-    !["offer", "answer", "ice", "ice-end", "ready"].includes(p2p)
+    ![
+      "offer",
+      "answer",
+      "ice",
+      "ice-end",
+      "ready",
+      "stripe",
+      "lane-offer",
+      "lane-answer",
+      "lane-ice",
+      "lane-ice-end",
+      "lane-ready",
+      "lane-drop",
+    ].includes(p2p)
   )
     return;
   if (p2p === "ready") {

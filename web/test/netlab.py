@@ -1,6 +1,6 @@
 """Local-only UDP path for Playwright MCP. Run under WSL2 mirrored networking.
 All veth links, forwarding and NAT rules live in disposable network namespaces.
-Only two loopback sockets are opened in the original namespace.
+Only loopback sockets are opened in the original namespace, two per lane.
 """
 import contextlib
 import os
@@ -28,11 +28,12 @@ def lab(stack):
     wan_test = "--wan" in sys.argv
     slow = "--slow" in sys.argv
     delay = 45 if wan_test or slow or "--clean-wan" in sys.argv else 20
-    local = [udp("127.0.0.1", 41876+i) for i in range(2)]
+    lanes = 2 if "--dual" in sys.argv else 1
+    local = [udp("127.0.0.1", 41876+i) for i in range(2*lanes)]
     os.unshare(os.CLONE_NEWNET)
     # The parent namespace is the WAN. Two routers translate separate LANs.
     def isolated():
-        child = subprocess.Popen(["unshare", "-n", "sleep", "240"])
+        child = subprocess.Popen(["unshare", "-n", "sleep", "660"])
         stack.callback(child.wait)
         stack.callback(child.terminate)
         for _ in range(100):
@@ -76,30 +77,35 @@ def lab(stack):
             *(["rate", "400kbit"] if slow and i == 0 else []), pid=router)
 
     links = []
-    for i, host in enumerate(hosts):
+    for index, host in enumerate(hosts * lanes):
+        i, port = index % 2, 45678 + index // 2
         fd = os.open(f"/proc/{host}/ns/net",os.O_RDONLY)
         try:
             os.setns(fd, os.CLONE_NEWNET)
         finally:
             os.close(fd)
-        link = udp(f"10.17.{i}.2", 45678)
-        link.connect((f"192.0.2.{2-i}", 45678))
+        link = udp(f"10.17.{i}.2", port)
+        link.connect((f"192.0.2.{2-i}", port))
         links.append(link)
 
-    peers = [None, None]
-    counts = [0, 0]
+    peers = [None] * len(links)
+    counts = [0] * len(links)
     packets = [0, 0]
     selector = selectors.DefaultSelector()
-    for i in range(2):
+    for i in range(len(links)):
         selector.register(local[i], selectors.EVENT_READ, (i, True))
         selector.register(links[i], selectors.EVENT_READ, (i, False))
     print("lab ready", "blocked" if blocked else f"{2*delay} ms RTT", flush=True)
-    end = time.monotonic()+150
+    repeat = "--repeat" in sys.argv or lanes > 1
+    end = time.monotonic()+(600 if repeat else 150)
     last = time.monotonic()
+    idle = end
     while time.monotonic()<end:
         for key, _ in selector.select(.5):
             i, outbound = key.data
             data, origin = key.fileobj.recvfrom(4096)
+            if repeat:
+                idle = time.monotonic()+12
             if outbound:
                 if peers[i] is None and data[4:8] == bytes.fromhex("2112a442"):
                     peers[i] = origin
@@ -107,8 +113,9 @@ def lab(stack):
                         end=min(end,time.monotonic()+18)
                 if peers[i] == origin:
                     if wan_test and len(data)>900:
-                        packets[i]+=1
-                        if packets[i]%150==0:
+                        # Both connections share the loss schedule and qdisc.
+                        packets[i%2]+=1
+                        if packets[i%2]%150==0:
                             continue
                     links[i].send(data)
             elif peers[i]:
@@ -117,6 +124,10 @@ def lab(stack):
         if time.monotonic()-last>5 and sum(counts):
             print("routed UDP bytes", counts, flush=True)
             last=time.monotonic()
+        if repeat:
+            if sum(counts) and time.monotonic()>idle:
+                break
+            continue
         if sum(counts)>1048576 and "--clean-wan" not in sys.argv:
             end=min(end,time.monotonic()+8)
         if "--clean-wan" in sys.argv and max(counts)>8388608:
@@ -124,6 +135,8 @@ def lab(stack):
     print("total UDP bytes",counts,flush=True)
     if not all(peers) or (blocked and any(counts)) or (not blocked and max(counts)<1048576):
         raise RuntimeError("expected network path not observed")
+    if lanes > 1 and counts[3] < 524288:
+        raise RuntimeError("second data path not observed")
 
 
 if __name__ == "__main__":

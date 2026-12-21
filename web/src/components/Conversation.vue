@@ -10,6 +10,7 @@ import {
   Paperclip,
   Send,
   ShieldCheck,
+  Smile,
   Trash2,
   X,
   Zap,
@@ -19,6 +20,7 @@ import { textRecord } from "../worker/wire";
 import { decode, encodeImage, MiB } from "../session/images";
 import type { Kind } from "../shared";
 import Sheet from "./Sheet.vue";
+import EmojiContent from "./EmojiContent.vue";
 import "./conversation.css";
 
 const emit = defineEmits<{ details: [] }>();
@@ -29,6 +31,7 @@ const {
   directId,
   held,
   rtt,
+  dual,
   config,
   active,
   valid,
@@ -59,6 +62,19 @@ watch(active, (ok) => {
 const stream = ref<HTMLElement>();
 const editor = ref<HTMLTextAreaElement>();
 const draft = ref("");
+const pickingEmoji = ref(false);
+const emojiPattern = /[\p{Emoji_Presentation}\uFE0F]/u;
+function insertEmoji(token: string) {
+  const input = editor.value;
+  if (!input || !active.value) return;
+  input.setRangeText(token, input.selectionStart, input.selectionEnd, "end");
+  draft.value = input.value;
+  pickingEmoji.value = false;
+  void nextTick(() => {
+    input.focus();
+    resize();
+  });
+}
 const unseen = ref(0);
 let anchor: { id: string; offset: number } | undefined;
 let observer: ResizeObserver | undefined;
@@ -189,6 +205,7 @@ watch(
   active,
   (ok) => {
     if (!ok) {
+      pickingEmoji.value = false;
       clear();
       clearDownloads();
       composing = false;
@@ -357,7 +374,7 @@ onUnmounted(() => {
         :title="$t(route === 'relay' ? 'directTitle' : 'stopDirect')"
         @click="route === 'relay' ? (promptDirect = true) : peer.close()"
       >
-        <Zap />{{ $t(route === "connecting" ? "directConnecting" : route) }}
+        <Zap />{{ $t(dual ? "directDual" : route === "connecting" ? "directConnecting" : route) }}
         <span v-if="route === 'direct' && rtt !== undefined">{{ rtt }} ms</span>
         <X v-if="route !== 'relay'" />
       </button>
@@ -409,7 +426,14 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <div v-else class="bubble" dir="auto">{{ entry.text }}</div>
+          <div v-else class="bubble" dir="auto">
+            <EmojiContent
+              v-if="entry.text && emojiPattern.test(entry.text)"
+              :text="entry.text"
+              @ready="restore"
+            />
+            <template v-else>{{ entry.text }}</template>
+          </div>
           <small v-if="entry.status">
             <CheckCheck v-if="entry.status === 'delivered'" />{{
               entry.status && $t(entry.status)
@@ -515,6 +539,15 @@ onUnmounted(() => {
         />
         <button
           class="icon"
+          :title="$t('emoji')"
+          :aria-label="$t('emoji')"
+          aria-haspopup="dialog"
+          @click="pickingEmoji = true"
+        >
+          <Smile />
+        </button>
+        <button
+          class="icon"
           :disabled="!!transfer || (route !== 'relay' && route !== 'direct')"
           :title="$t('chooseImage')"
           :aria-label="$t('chooseImage')"
@@ -542,6 +575,9 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
+    <Sheet v-if="pickingEmoji" :title="$t('emoji')" @close="pickingEmoji = false">
+      <EmojiContent @pick="insertEmoji" />
+    </Sheet>
     <Sheet
       v-if="preparing || selected || preview"
       :title="

@@ -1,6 +1,8 @@
 import { defineConfig, type ViteDevServer, type PreviewServer } from "vite";
 import vue from "@vitejs/plugin-vue";
 import { readFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
 const target = "http://127.0.0.1:8787";
 function invitations(server: ViteDevServer | PreviewServer) {
@@ -37,14 +39,28 @@ export default defineConfig({
     {
       name: "check-invitation",
       configureServer: invitations,
-      configurePreviewServer: invitations,
+      configurePreviewServer(server) {
+        invitations(server);
+        const dist = join(server.config.root, server.config.build.outDir);
+        server.middlewares.use((req, res, next) => {
+          const path = req.url?.split("?")[0] ?? "";
+          const cached =
+            /^\/assets\/(noto-\d+|EmojiView)-[\w-]{8}\.(webp|js|css)$/.test(
+              path,
+            ) && existsSync(join(dist, path));
+          res.setHeader(
+            "Cache-Control",
+            cached ? "public, max-age=31536000, immutable" : "no-store",
+          );
+          next();
+        });
+      },
     },
   ],
   preview: {
     port: 5173,
     strictPort: true,
     headers: {
-      "Cache-Control": "no-store",
       "Referrer-Policy": "no-referrer",
       "Content-Security-Policy":
         "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self' ws://localhost:5173; style-src 'self'; img-src 'self' blob: data:; worker-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'; require-trusted-types-for 'script'; trusted-types vue room-worker",

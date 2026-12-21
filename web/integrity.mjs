@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync, readdirSync } from "node:fs";
 import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
-process.chdir("dist");
+process.chdir(process.argv.includes("--bench") ? "dist-bench" : "dist");
 const hash = (path, encoding) =>
   createHash("sha256").update(readFileSync(path)).digest(encoding);
 const html = readFileSync("index.html", "utf8").replace(

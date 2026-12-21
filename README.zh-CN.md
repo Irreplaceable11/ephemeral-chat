@@ -75,7 +75,9 @@ npm run preview
 
 进入房间时默认中转。服务端配置 `P2P_ENABLED=true` 且两端均支持时，点击「中转 · 直连」申请。双方同意后浏览器才建立 WebRTC 并按配置访问 STUN。即使连接失败，对方也可能获知你的公网 IP、大致地区及运营商。UDP 可能绕过 HTTP 代理。建议先核对安全码。无需麦克风或摄像头。
 
-只有附件走有序 DataChannel，由 Worker 独立加密。文字、文字回执、信令和房间控制仍走 WebSocket。点击「P2P 直连」即可关闭。隐藏页面、检测到换网或重连后需要重新授权。传输中断后，请先与对方确认，再重新选取文件发送。超过中转上限须重新直连。不会自动重发。
+只有附件走可靠有序的 DataChannel，由 Worker 独立加密。支持双连接的设备会在首条直连可用后尝试建立第二条。显示「P2P ×2」时，同一文件的分片可以并行发送。旧客户端和第二条连接不可用时继续使用单连接。传输中丢失一路时，双方尝试通过剩余直连补齐密文，仍须通过整文件摘要校验。速度取决于网络条件。
+
+文字、文字回执、信令和房间控制仍走 WebSocket。点击顶部 P2P 按钮即可关闭所有直连。隐藏页面、检测到换网或重连后需要重新授权。若直连整体中断，不会自动改走中转重发。请先与对方确认，再重新选取文件发送。超过中转上限须重新直连。
 
 直连一次传一个附件，默认文件上限 100 MiB、处理后图片上限 15 MiB。接收时本页附件合计最多 100 MiB，请先保存并释放旧附件。浏览器可能使用临时存储保存 Blob。低内存设备建议降低上限。
 
@@ -125,7 +127,9 @@ npm run preview
 
 **2. 配置 Nginx。** 将包内的 `nginx.conf.example` 复制到 Nginx 的 `http {}` 内会加载的位置，例如 `/etc/nginx/conf.d/pianyu.conf`。替换所有 `chat.example.org`、证书路径和 `root`。示例假设解压在 `/srv` 下，Nginx 需能读取 `/srv/ephemeral-chat/web`。启用 `http_auth_request_module`，并在 `http {}` 中加载 `mime.types`。示例关闭了站点的访问和错误日志，以免记录邀请路径。
 
-仓库中的 Nginx 示例已开启 Gzip，可压缩 JavaScript、CSS 和 WebAssembly（WASM）。浏览器可缓存 `/assets/` 下文件名带 8 位构建哈希的 JS、CSS 和 WASM 一年。更新这些文件时，请一并部署构建生成的新文件名和对应的 HTML。HTML、邀请页和 API 响应仍使用 `Cache-Control: no-store`，API 不启用 Gzip。
+仓库中的 Nginx 示例已开启 Gzip，可压缩 JavaScript、CSS 和 WebAssembly（WASM）。浏览器可缓存 `/assets/` 下文件名带 8 位构建哈希的 JS、CSS、WASM 和 WebP 一年。更新这些文件时，请一并部署构建生成的新文件名和对应的 HTML。HTML、邀请页和 API 响应仍使用 `Cache-Control: no-store`，API 不启用 Gzip。
+
+表情面板包含 450 个 [Google Noto 3D](https://github.com/googlefonts/noto-emoji/tree/3f09871afd5de7289104b2feb6192f5c196af32a/3D/png/72) 表情，随构建附带[许可和修改说明](web/public/noto-license.txt)。每 30 张原图合为一张同源 WebP，打开面板、翻页或显示含表情的消息时按组加载。消息发送标准 Unicode 字符，沿用文本加密。每条消息最多将 64 个支持的表情显示为图片，超出部分、未收录的组合以及图片加载失败时使用系统字体。浏览器可跨房间缓存公共素材，缓存未命中时服务器可看到请求的分组和时间。启动本地中继和生产预览后，在 `web/` 运行 `node test/noto.mjs` 验证收发、回退与缓存。
 
 示例使用 `listen 443 ssl http2;`，需要 Nginx 的 HTTP/2 模块。使用 Nginx 1.25.1 及以上版本时，改用 `listen 443 ssl;` 和单独一行 `http2 on;`。WebSocket 仍通过 HTTP/1.1 升级。
 

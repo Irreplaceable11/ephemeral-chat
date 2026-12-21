@@ -6,6 +6,7 @@ import { usePageLifecycle, useWakeLock } from "./lifecycle";
 import { MiB } from "./images";
 import { defaultLimits } from "../limits";
 import { Peer } from "./peer";
+import { QueueTrial } from "./queueTrial";
 import type { DirectConfig, DirectState } from "../shared";
 import workerUrl from "../worker/index.ts?worker&url";
 
@@ -52,6 +53,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const route = ref<DirectState>("relay");
   const directId = ref("");
   const rtt = ref<number>();
+  const dual = ref(false);
   const limits = computed(() =>
     route.value === "direct" && config.value
       ? {
@@ -120,7 +122,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const peer = new Peer({
     post,
     available: () => valid() && !transfer.value,
-    update(state, id, ms) {
+    update(state, id, ms, striped) {
+      dual.value = !!striped;
       route.value = state;
       directId.value = state === "direct" ? id : "";
       rtt.value = ms;
@@ -347,6 +350,12 @@ export function useRoom(invite: string, takeSecret: () => string) {
           transfer.value.running = true;
           started = lastSample = performance.now();
           lastBytes = 0;
+          if (
+            import.meta.env.MODE === "p2p-bench" &&
+            transfer.value.direct &&
+            transfer.value.mine
+          )
+            peer.startTrial(QueueTrial, transfer.value.offer.size);
         }
         break;
       case "PROGRESS":
@@ -372,6 +381,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
         break;
       case "CANCELLED":
         if (transfer.value?.offer.id !== e.id) return;
+        if (import.meta.env.MODE === "p2p-bench") peer.endTrial(false);
         if (transfer.value?.direct && e.reason === "interrupted") {
           const o = transfer.value.offer;
           transfer.value = undefined;
@@ -389,6 +399,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
         warn(e.reason || "cancelled");
         break;
       case "ATTACHMENT":
+        if (import.meta.env.MODE === "p2p-bench") peer.endTrial(true);
         if (started)
           performance.measure(
             e.direct ? "pianyu:direct-file" : "pianyu:relay-file",
@@ -488,6 +499,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     route,
     directId,
     rtt,
+    dual,
     config,
     phase,
     ending,

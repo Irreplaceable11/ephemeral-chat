@@ -154,7 +154,7 @@
 }
 .compose-row {
   display: grid;
-  grid-template-columns: auto auto 1fr;
+  grid-template-columns: auto auto auto 1fr;
   gap: 4px 8px;
   align-items: end;
 }
@@ -273,11 +273,11 @@
     padding: 4px;
   }
   .compose-row {
-    grid-template-columns: auto auto minmax(0, 1fr) auto;
+    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
     gap: 0;
   }
   .compose-row textarea {
-    grid-column: 3;
+    grid-column: 4;
     grid-row: 1;
     padding-block: 10px;
   }

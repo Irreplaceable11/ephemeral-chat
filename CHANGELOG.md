@@ -2,8 +2,12 @@
 
 ## 未发布 / Unreleased
 
+## v0.4.0
+
 ### 中文
 
+- 新增 450 个 Google Noto 3D 表情，每页 30 个，按需加载并跨房间缓存。消息使用标准 Unicode 字符，支持复制，图片无法显示时使用系统字体。部署时请同步更新 Nginx 的 WebP 缓存规则。
+- 支持双连接直传。主路就绪即可传输，副路可用时分担数据，单路中断时通过剩余连接补发未确认的密文。旧客户端仍可使用单连接。
 - 直连文件采用自适应发送窗口、有限预读和可协商的累计确认。直连与中转收发双方在传输期间自动申请屏幕常亮，结束后保留原有手动偏好。
 
 - 新增多 STUN 与双栈候选容错。授权前展示服务地址，失败提示区分信令、映射、ICE 和数据通道。默认协商期限调整为 8 秒。
@@ -14,6 +18,8 @@
 
 ### English
 
+- Added 450 Google Noto 3D emoji in pages of 30. Sheets load on demand and can be cached across rooms. Messages use copyable Unicode with system font fallback. Update the Nginx WebP cache rule when deploying.
+- Direct transfers start on the first connection and can use a second connection when both peers support it. If one path fails, the surviving path carries outstanding ciphertext. Older peers continue using one connection.
 - Direct transfers use an adaptive window, bounded read-ahead and negotiated cumulative acknowledgements. Both endpoints request a temporary screen wake lock during accepted transfers on either route, preserving manual preferences.
 
 - Support multiple opt-in STUN endpoints and independent IPv4/IPv6 checks. Show endpoints before consent, distinguish setup failure stages and default to an eight-second setup timeout.

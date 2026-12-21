@@ -75,7 +75,9 @@ Open session details to compare the first handshake's safety code by phone or in
 
 Rooms start on the relay. With two compatible clients and `P2P_ENABLED=true`, select **Relay · Go direct**. Both people must consent before the browser starts WebRTC or contacts STUN. Even a failed attempt can expose your public IP, approximate location and ISP to the other person. UDP can bypass HTTP proxies. Compare the safety code first. No microphone or camera is requested.
 
-Only attachments use the ordered DataChannel. The Worker encrypts them separately. Text, signaling, receipts for text and room controls stay on WebSocket. Select **P2P** to disconnect. Hiding the page, a detected network switch or reconnect revokes consent. If interrupted, check with the recipient and select the file again. Large attachments require another direct connection. No automatic resend.
+Only attachments use reliable, ordered data channels. The Worker encrypts them separately. Compatible clients try to add a second connection once the first is ready. **P2P ×2** means chunks of the same file can travel in parallel. Older clients and devices unable to open a second connection keep using one. If one path fails, the peers try to recover missing ciphertext over the surviving connection. The receiver still verifies the entire file. Speed depends on network conditions.
+
+Text, signaling, receipts for text and room controls stay on WebSocket. Select the P2P button to disconnect both paths. Hiding the page, a detected network switch or reconnect revokes consent. If direct mode ends mid-transfer, the file will not be resent automatically over the relay. Check with the recipient and select the file again. Large attachments require a new direct connection.
 
 Direct limits default to one file up to 100 MiB or a processed image up to 15 MiB, with a 100 MiB retained attachment budget. Save and release earlier files first. Browsers may use temporary storage for Blobs. Use lower limits on memory-constrained devices.
 
@@ -125,7 +127,9 @@ Write one unquoted `KEY=value` per line, with comments on separate lines startin
 
 **2. Configure Nginx.** Copy the bundled `nginx.conf.example` to a file included by the `http {}` block, such as `/etc/nginx/conf.d/pianyu.conf`. Replace every occurrence of `chat.example.org`, both certificate paths and the `root` path. The example assumes extraction under `/srv`. Nginx needs read access to `/srv/ephemeral-chat/web`, the `http_auth_request_module` module and `mime.types` included in `http {}`. The example disables site access and error logs to keep invitation paths private.
 
-The repository’s Nginx example enables Gzip for JavaScript, CSS and WebAssembly (WASM). Browsers can cache JS, CSS and WASM files under `/assets/` for one year when their names include an eight-character build hash. Deploy the new hashed filenames and matching HTML together on each update. HTML, invitation pages and API responses keep `Cache-Control: no-store`. Gzip is disabled for the API.
+The repository’s Nginx example enables Gzip for JavaScript, CSS and WebAssembly (WASM). Browsers can cache JS, CSS, WASM and WebP files under `/assets/` for one year when their names include an eight-character build hash. Deploy the new hashed filenames and matching HTML together on each update. HTML, invitation pages and API responses keep `Cache-Control: no-store`. Gzip is disabled for the API.
+
+The picker includes 450 [Google Noto 3D emoji](https://github.com/googlefonts/noto-emoji/tree/3f09871afd5de7289104b2feb6192f5c196af32a/3D/png/72). Builds include the [license and modification notice](web/public/noto-license.txt). The picker and messages load same-origin WebP sheets of 30 emoji on demand. Messages carry standard Unicode characters as encrypted text. Each message renders up to 64 supported emoji as images. Extra emoji, unsupported sequences and failed image loads fall back to the system font. Browsers can reuse public sheets across rooms. Cache misses reveal the requested group and time to the server. With the local relay and production preview running, run `node test/noto.mjs` in `web/` to check messaging, fallback and caching.
 
 The example uses `listen 443 ssl http2;` and requires the Nginx HTTP/2 module. On Nginx 1.25.1 or later, use `listen 443 ssl;` and a separate `http2 on;` directive. WebSocket upgrades still use HTTP/1.1.
 
