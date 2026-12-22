@@ -141,6 +141,7 @@ function signal(s: Signal, out: boolean) {
 type Reason = Extract<RoomEvent, { type: "ENDED" }>["reason"];
 type Control = Record<string, unknown>;
 const now = () => performance.now();
+const probeTimeout = 5000;
 // Local User Timing entries only. Names never contain session data.
 function measure(stage: string, start: number) {
   performance.measure("pianyu:" + stage, { start });
@@ -181,6 +182,10 @@ let retryAt = Infinity,
   checking = "";
 let buffer: RoomEvent[] = [];
 const receipts = new Set<string>();
+// Keep IDs across epochs. The sender cannot retry anything older than
+// its 500-entry conversation, and every retry uses the original ID.
+const received = new Set<string>();
+let textRetry = false;
 const transfer = new Transfer(
   send,
   emit,
@@ -235,6 +240,7 @@ function status(value: Phase, until = Infinity) {
   emit({
     type: "STATUS",
     phase,
+    textRetry,
     remainingMs: Number.isFinite(deadline) ? Math.max(0, deadline - now()) : 0,
     graceMs: Number.isFinite(until)
       ? Math.max(0, Math.min(until, deadline) - now())
@@ -283,6 +289,7 @@ function end(reason: Reason) {
   secret?.fill(0);
   rs?.fill(0);
   token = invite = ticket = "";
+  received.clear();
   buffer = [];
   post({ type: "ENDED", reason });
 }
@@ -364,8 +371,13 @@ function incoming(frame: Uint8Array) {
           obj.text.trim() &&
           utf8.encode(obj.text).length <= 8192,
       );
-      emit({ type: "TEXT", id, text: obj.text, mine: false });
-      // Acknowledge verified delivery even when the UI must remain covered.
+      if (!received.has(id)) {
+        if (received.size >= 500)
+          received.delete(received.values().next().value!);
+        received.add(id);
+        emit({ type: "TEXT", id, text: obj.text });
+      }
+      // The original acknowledgement may have been lost on the previous link.
       send(record(4, { id }));
     } else {
       fields(obj, "id");
@@ -443,7 +455,7 @@ function control(raw: string) {
   }
   fields(
     c,
-    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken direct",
+    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken direct textRetry",
   );
   decode(c.roomId, 16);
   check(!roomId || c.roomId === roomId);
@@ -459,7 +471,7 @@ function control(raw: string) {
         epoch === c.epoch &&
         c.peerOnline === (epoch > 0 && phase !== "offline"),
     );
-    sync(c, now() - (probeEnd - 3000));
+    sync(c, now() - (probeEnd - probeTimeout));
     probe = "";
     probeEnd = Infinity;
     unlock();
@@ -506,6 +518,7 @@ function control(raw: string) {
     reset();
     invite = "";
     epoch = c.epoch;
+    textRetry = c.textRetry === true;
     if (capability && c.direct === true) {
       allowed = true;
       emit({ type: "CAPABILITY", config: capability, host: role === "A" });
@@ -542,9 +555,9 @@ function openSocket() {
   const ws = new WebSocket(
     url,
     capability
-      ? ["room-p2p-v2", "room-limits-v1"]
+      ? ["room-p2p-v3", "room-limits-v2", "room-p2p-v2", "room-limits-v1"]
       : liveLimits
-        ? ["room-limits-v1"]
+        ? ["room-limits-v2", "room-limits-v1"]
         : [],
   );
   ws.binaryType = "arraybuffer";
@@ -565,7 +578,7 @@ function connect() {
   if (!alive() || socket) return;
   retryAt = Infinity;
   started = lastSeen = now();
-  connectEnd = started + 5000;
+  connectEnd = started + 10000;
   // The relay only waits five seconds for the first frame. Keep a margin
   // for delivery, and fall back without ever repeating POST /rooms.
   const candidate = early;
@@ -719,7 +732,7 @@ function probeSession() {
   if (hidden || probe || !alive()) return;
   if (bound && socket?.readyState === 1) {
     probe = encode(random(16));
-    probeEnd = now() + 3000;
+    probeEnd = now() + probeTimeout;
     socket.send(JSON.stringify({ type: "PING", probeId: probe }));
   } else if (!socket && token) connect();
   else if (phase === "busy" || phase === "retry") unlock();
@@ -762,7 +775,8 @@ function command(cmd: Request) {
   }
   if (cmd.type === "NETWORK_HINT") {
     stop(direct?.id || requested || offered);
-    // Offline is advisory. The visible/online path independently probes the link.
+    // A network switch need not fire "online". Probe before replacing a live link.
+    if (!hidden && token && (!socket || (bound && !checking))) probeSession();
     return;
   }
   if (cmd.type === "JOIN" && phase === "retry") {
@@ -786,12 +800,15 @@ function command(cmd: Request) {
   if (cmd.type === "DRAIN" && cmd.id === direct?.id) return direct.drain();
   if (checking) return;
   if (cmd.type === "SEND_TEXT") {
-    const id = encode(random(16));
+    const { id, until } = cmd;
+    decode(id, 16);
     const data = typeof cmd.text === "string" && textRecord(cmd.text, id);
-    if (!data || receipts.size >= 500)
-      return emit({ type: "ERROR", message: "queue" });
+    if (!data || receipts.size >= 500 || Date.now() >= until) {
+      emit({ type: "UNSENT", id });
+      if (receipts.size >= 500) emit({ type: "ERROR", message: "queue" });
+      return;
+    }
     receipts.add(id);
-    emit({ type: "TEXT", id, text: cmd.text, mine: true });
     if (send(data)) emit({ type: "SENT", id });
   } else if (cmd.type === "OFFER_FILE" && cmd.file instanceof File) {
     if (
@@ -817,7 +834,7 @@ self.onmessage = (e: MessageEvent<Request>) => {
 function tick() {
   if (!alive()) return;
   const t = now();
-  if (t >= probeEnd || t >= connectEnd || (bound && t - lastSeen >= 12000))
+  if (t >= probeEnd || t >= connectEnd || (bound && t - lastSeen >= 30000))
     return retry();
   if (t >= stageEnd) {
     if (phase === "busy") {

@@ -63,6 +63,7 @@ pub struct Packet {
 pub struct Link {
     pub direct: bool,
     pub live_limits: bool,
+    pub text_retry: bool,
     pub id: u64,
     pub tx: mpsc::Sender<Packet>,
     controls: mpsc::Sender<Packet>,
@@ -90,6 +91,7 @@ impl Link {
             Self {
                 live_limits: false,
                 direct: false,
+                text_retry: false,
                 id: rand::random(),
                 tx,
                 controls,
@@ -132,7 +134,12 @@ pub async fn upgrade(
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let slot = app.connections.take(ip, app.limits.per_ip)?;
     Ok(ws
-        .protocols(["room-p2p-v2", "room-limits-v1"])
+        .protocols([
+            "room-p2p-v3",
+            "room-limits-v2",
+            "room-p2p-v2",
+            "room-limits-v1",
+        ])
         .max_message_size(BINARY)
         .max_frame_size(BINARY)
         .on_upgrade(move |socket| async move {
@@ -175,7 +182,10 @@ async fn session(app: App, ip: IpAddr, mut socket: WebSocket) {
     };
     let (mut link, mut output) = Link::new();
     link.live_limits = socket.protocol().is_some();
-    link.direct = socket.protocol().is_some_and(|v| v == "room-p2p-v2");
+    if let Some(protocol) = socket.protocol() {
+        link.direct = protocol == "room-p2p-v3" || protocol == "room-p2p-v2";
+        link.text_retry = protocol == "room-p2p-v3" || protocol == "room-limits-v2";
+    }
     let id = link.id;
     let epoch = link.epoch.clone();
     let (answer, result) = oneshot::channel();

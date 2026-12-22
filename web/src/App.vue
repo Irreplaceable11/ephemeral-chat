@@ -50,6 +50,7 @@ const {
   grace,
   live,
   active,
+  canText,
   enabled,
   supported,
   warn,
@@ -236,12 +237,12 @@ async function showQr() {
       <div class="panel">
         <Conversation
           v-if="seenChat"
-          v-show="active"
+          v-show="canText"
           ref="conversation"
           @details="modal = 'details'"
           :room="room"
         />
-        <div v-if="!active" class="stage">
+        <div v-if="!canText" class="stage">
           <div v-if="!reveal" class="card">
             <div class="badge"><WifiOff /></div>
             <h2>

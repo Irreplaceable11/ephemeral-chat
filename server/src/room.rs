@@ -6,6 +6,12 @@ use std::collections::VecDeque;
 use subtle::ConstantTimeEq;
 use tokio::sync::OwnedSemaphorePermit;
 
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
+fn ping_interval(link: &Link) -> Duration {
+    // Legacy clients give up after only 12 seconds of silence.
+    Duration::from_secs(if link.text_retry { 10 } else { 5 })
+}
+
 pub enum Command {
     Check(oneshot::Sender<bool>),
     Attach {
@@ -31,10 +37,10 @@ struct Seat {
 impl Seat {
     fn connect(&mut self, link: Link, now: Instant) {
         *self = Self {
+            ping: Some(now + ping_interval(&link)),
             link: Some(link),
             resume: Some(token()),
-            ping: Some(now + Duration::from_secs(5)),
-            timeout: Some(now + Duration::from_secs(12)),
+            timeout: Some(now + HEARTBEAT_TIMEOUT),
             ..Self::default()
         };
     }
@@ -111,6 +117,14 @@ impl Room {
         {
             data["direct"] = json!(true);
         }
+        if event == "PAIRED"
+            && self
+                .seats
+                .iter()
+                .all(|s| s.link.as_ref().is_some_and(|l| l.text_retry))
+        {
+            data["textRetry"] = json!(true);
+        }
         if let Some(grace) = peer.grace {
             data["graceEndsAt"] = json!(self.app.timestamp(grace))
         }
@@ -129,7 +143,7 @@ impl Room {
         let seat = &mut self.seats[index];
         let Some(link) = seat.link.take() else { return };
         link.current(0);
-        let delay = if self.epoch == 0 { 180 } else { 120 };
+        let delay = if self.epoch == 0 { 180 } else { 300 };
         seat.grace = Some(self.expires.min(now + Duration::from_secs(delay)));
         seat.ping = None;
         seat.timeout = None;
@@ -247,7 +261,7 @@ impl Room {
                     seat.probes.pop_front();
                 }
                 seat.probes.push_back(probe.clone());
-                seat.ping = Some(now + Duration::from_secs(5));
+                seat.ping = seat.link.as_ref().map(|link| now + ping_interval(link));
                 let mut ping = json!({"type":"PING","probeId":probe});
                 if seat.link.as_ref().is_some_and(|link| link.live_limits) {
                     let policy = self.app.egress.policy();
@@ -293,7 +307,7 @@ impl Room {
                         let seat = &mut self.seats[index];
                         if let Some(pos) = seat.probes.iter().position(|p| p == &probe_id) {
                             seat.probes.drain(..=pos);
-                            seat.timeout = Some(now + Duration::from_secs(12));
+                            seat.timeout = Some(now + HEARTBEAT_TIMEOUT);
                         }
                     }
                     Some(Request::Destroy {}) => return Some("manual"),

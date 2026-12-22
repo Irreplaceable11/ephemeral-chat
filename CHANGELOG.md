@@ -2,6 +2,22 @@
 
 ## 未发布 / Unreleased
 
+## v0.5.0
+
+### 中文
+
+- 聊天时短暂断线，留在前台的页面仍可提交文字。恢复加密连接后，客户端按顺序发送待发文字，并补发未确认的文字。接收端会去重并再次返回回执。
+- 每条文字从点击发送起最多等待 2 分钟。补发只使用原页面内存中仍保留的聊天记录。刷新、关闭或被系统回收后无法恢复。图片和文件不会自动补发。
+- 改进换网、页面冻结和返回前台时的连接检查。新版连接每 10 秒发送心跳，30 秒未收到有效回应时判定掉线。聊天重连宽限延长至最多 5 分钟，原会话截止时间不变。
+- 部署时请先更新中转，再更新前端。双方和中转均支持时才启用文字补发。重启中转会结束现有会话。
+
+### English
+
+- During a brief disconnect, you can still submit texts while the chat stays in the foreground. After reconnecting and authenticating, the client sends queued and unconfirmed texts in order. The recipient acknowledges duplicates without showing them twice.
+- Each text has a two-minute retry window from the moment you press Send. Retries use only messages retained in the original page's memory. Reloading, closing or losing the page ends recovery. Images and files are never retried automatically.
+- Connection checks now handle network switches and page freezes more reliably. Updated connections use 10-second heartbeats and a 30-second timeout. The relay allows up to five minutes to reconnect during a chat, bounded by the original session deadline.
+- Upgrade the relay before the frontend. Text retries require support from both clients and the relay. Restarting the relay ends active chats.
+
 ## v0.4.1
 
 ### 中文

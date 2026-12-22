@@ -67,7 +67,7 @@ export const zh = {
   stepJoinHint:
     "对方点击「加入聊天」后，双方自动建立加密连接。网页无法确认持有链接的人是谁，请勿转发。",
   receipts:
-    "「已发送」表示消息已交给浏览器发送。「已送达」表示对方设备已接收并验证消息，不代表已读。断线前未收到回执时会显示「状态未知」。",
+    "「已发送」表示消息已交给浏览器发送。「已送达」表示对方设备已接收并验证消息，不代表已读。双方支持时，断线后会尝试补发最近 2 分钟内未确认的文字。显示「状态未知」时请先与对方核实。",
   stepEnd: "03　到时结束",
   stepEndHint:
     "对方加入后重新计时 30 分钟。任何一方都能提前结束。刷新后无法恢复。",
@@ -175,6 +175,9 @@ export const zh = {
   chatMinutes: "会话还剩 {count} 分钟",
   inviteMinutes: "邀请还剩 {count} 分钟",
   sending: "正在发送",
+  queued: "等待发送",
+  notSent: "未发送",
+  queueHint: "文字最多等待 2 分钟，重连后自动发送",
   sent: "已发送",
   unknown: "状态未知",
   restored: "已恢复加密连接",
@@ -274,7 +277,7 @@ export const en: Record<MessageKey, string> = {
   stepJoinHint:
     "An encrypted connection starts automatically when the other person selects “Join chat”. We can’t verify who holds the link. Don’t forward it.",
   receipts:
-    "“Sent” means your browser accepted the message for sending. “Delivered” means the other device received and verified it. It may still be unread. If the connection drops before confirmation, you’ll see “Status unknown”.",
+    "“Sent” means your browser accepted the message for sending. “Delivered” means the other device received and verified it. It may still be unread. When both devices support it, unconfirmed texts are retried on reconnect for up to 2 minutes. Check with the recipient if you see “Status unknown”.",
   stepEnd: "03  When the chat ends",
   stepEndHint:
     "A new 30-minute timer starts when the other person joins. Either person can end the chat early. Refreshing the page permanently clears your session.",
@@ -392,6 +395,9 @@ export const en: Record<MessageKey, string> = {
   chatMinutes: "Chat ends in {count} min",
   inviteMinutes: "Invite expires in {count} min",
   sending: "Sending",
+  queued: "Waiting to send",
+  notSent: "Not sent",
+  queueHint: "Texts wait up to 2 minutes and send on reconnect.",
   sent: "Sent",
   unknown: "Status unknown",
   restored: "Encrypted connection restored",

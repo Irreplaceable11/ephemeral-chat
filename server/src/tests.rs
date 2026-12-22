@@ -389,7 +389,15 @@ impl Fixture {
         Self { app, tx, info }
     }
     async fn attach(&self, request: Request) -> Result<Client, &'static str> {
+        self.attach_with_retry(request, false).await
+    }
+    async fn attach_with_retry(
+        &self,
+        request: Request,
+        text_retry: bool,
+    ) -> Result<Client, &'static str> {
         let (mut link, output) = Link::new();
+        link.text_retry = text_retry;
         // Exercise both a legacy creator and a guest supporting live updates.
         link.live_limits = matches!(request, Request::Join { .. });
         let id = link.id;
@@ -556,7 +564,7 @@ async fn waiting_grace_busy_join_and_heartbeat_timeout() {
         .await
         .unwrap();
     tokio::task::yield_now().await;
-    advance(Duration::from_secs(12)).await;
+    advance(Duration::from_secs(30)).await;
     assert_eq!(f.join(7).await.err(), Some("BUSY"));
     advance(Duration::from_secs(90)).await;
     let mut a2 = f.resume(&bound).await.unwrap();
@@ -578,11 +586,57 @@ async fn slow_peer_disconnects_and_grace_expires() {
     let offline = a.event("PEER_OFFLINE").await;
     assert_eq!(
         offline["graceEndsAt"].as_u64().unwrap(),
-        offline["serverNow"].as_u64().unwrap() + 120_000
+        offline["serverNow"].as_u64().unwrap() + 300_000
     );
-    advance(Duration::from_secs(120)).await;
+    advance(Duration::from_secs(300)).await;
     assert_eq!(f.resume(&paired).await.err(), Some("GONE"));
     assert_eq!(a.event("ENDED").await["reason"], "disconnect");
+}
+
+#[tokio::test(start_paused = true)]
+async fn retry_requires_both_peers_and_heartbeat_tolerates_a_short_pause() {
+    for supported in [false, true] {
+        let f = Fixture::new().await;
+        let mut a = f
+            .attach_with_retry(
+                Request::Bind {
+                    creator_ticket: f.field("creatorTicket"),
+                },
+                true,
+            )
+            .await
+            .unwrap();
+        let bound = a.event("BOUND").await;
+        advance(Duration::from_secs(9)).await;
+        let mut b = f
+            .attach_with_retry(
+                Request::Join {
+                    invite: f.field("invite"),
+                    join_proof: URL.encode([7; 32]),
+                },
+                supported,
+            )
+            .await
+            .unwrap();
+        for client in [&mut a, &mut b] {
+            assert_eq!(
+                client.event("PAIRED").await.get("textRetry"),
+                supported.then_some(&json!(true))
+            );
+        }
+        advance(Duration::from_secs(1)).await;
+        let ping = a.event("PING").await;
+        advance(Duration::from_secs(19)).await;
+        let probe_id = ping["probeId"].as_str().unwrap().to_owned();
+        f.tx.send(Command::Control(a.id, Some(Request::Pong { probe_id })))
+            .await
+            .unwrap();
+        tokio::task::yield_now().await;
+        advance(Duration::from_secs(2)).await;
+        assert_eq!(f.resume(&bound).await.err(), Some("BUSY"));
+        advance(Duration::from_secs(28)).await;
+        assert!(f.resume(&bound).await.is_ok());
+    }
 }
 
 #[test]

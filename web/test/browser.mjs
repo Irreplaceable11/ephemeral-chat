@@ -24,13 +24,14 @@ const visible = (p, text) =>
 const errors = [];
 const messageStatus = (page, text) =>
   page.locator("article").filter({ hasText: text }).locator("small");
-async function holdReceipt(page) {
+async function holdRecord(page) {
   await page.workers()[0].evaluate(() => {
     const send = WebSocket.prototype.send;
     WebSocket.prototype.send = function (data) {
       if (data instanceof Uint8Array && data[1] === 3) {
         WebSocket.prototype.send = send;
-        self.releaseReceipt = () => send.call(this, data);
+        self.releaseRecord = () => send.call(this, data);
+        self.dropRecord = () => this.close();
         return;
       }
       send.call(this, data);
@@ -286,12 +287,13 @@ try {
   console.log(
     "PASS system and manual themes preserve Worker, messages, countdown and draft",
   );
-  await holdReceipt(b);
+  await holdRecord(b);
   await a.locator("textarea").fill("延迟回执");
   await click(a, "发送");
   await visible(b, "延迟回执");
+  await messageStatus(a, "延迟回执").filter({ hasText: "已发送" }).waitFor();
   assert.equal(await messageStatus(a, "延迟回执").innerText(), "已发送");
-  await b.workers()[0].evaluate(() => self.releaseReceipt());
+  await b.workers()[0].evaluate(() => self.releaseRecord());
   await messageStatus(a, "延迟回执").filter({ hasText: "已送达" }).waitFor();
 
   await b.evaluate(() =>
@@ -433,7 +435,7 @@ try {
     sizeKiB,
     "KiB",
   );
-  await holdReceipt(b);
+  await holdRecord(b);
   await a.locator("textarea").fill("断线前未确认");
   await click(a, "发送");
   await visible(b, "断线前未确认");
@@ -448,16 +450,103 @@ try {
       ),
     );
   }
-  assert.equal(await messageStatus(a, "断线前未确认").innerText(), "状态未知");
+  await messageStatus(a, "断线前未确认")
+    .filter({ hasText: "已送达" })
+    .waitFor();
   assert.equal(await messageStatus(a, "后台消息").innerText(), "已送达");
   for (const page of [a, b])
     assert.equal(await page.locator("aside code").textContent(), code);
   assert.equal(await b.getByText("断线前未确认", { exact: true }).count(), 1);
-  console.log("PASS missing receipt becomes unknown without resending");
+  console.log("PASS lost receipt is recovered without duplicate display");
+  // Drop the encrypted text itself and close the sender while the page is
+  // suspended. A hidden client must wait for foreground revalidation.
+  await holdRecord(a);
+  await a.locator("textarea").fill("未抵达的文字");
+  await click(a, "发送");
+  await messageStatus(a, "未抵达的文字")
+    .filter({ hasText: "已发送" })
+    .waitFor();
+  await a.evaluate(() => document.dispatchEvent(new Event("freeze")));
+  await a.locator("textarea").waitFor({ state: "hidden" });
+  await a.workers()[0].evaluate(() => self.dropRecord());
+  await b.getByText(/文字最多等待/).waitFor();
+  assert.equal(await b.getByText("未抵达的文字", { exact: true }).count(), 0);
+  assert.equal(await button(b, "选择图片").isDisabled(), true);
+  for (const text of ["离线第一条", "离线第二条"]) {
+    await b.locator("textarea").fill(text);
+    await click(b, "发送");
+    await messageStatus(b, text).filter({ hasText: "等待发送" }).waitFor();
+  }
+  assert.equal(await a.locator("textarea").isVisible(), false);
+  // If both pages were hidden, checking a live connection to the relay
+  // alone must not reveal history while the other peer is still offline.
+  await b.evaluate(() => document.dispatchEvent(new Event("freeze")));
+  await b.locator("textarea").waitFor({ state: "hidden" });
+  await b.evaluate(() => document.dispatchEvent(new Event("resume")));
+  await b.locator(".stage h2").filter({ hasText: "对方暂时离线" }).waitFor();
+  assert.equal(await b.locator("textarea").isVisible(), false);
+  await a.evaluate(() => {
+    document.dispatchEvent(new Event("resume"));
+    dispatchEvent(new Event("online"));
+  });
+  await visible(b, "未抵达的文字");
+  await messageStatus(a, "未抵达的文字")
+    .filter({ hasText: "已送达" })
+    .waitFor();
+  for (const text of ["离线第一条", "离线第二条"]) {
+    await messageStatus(b, text).filter({ hasText: "已送达" }).waitFor();
+  }
+  assert.deepEqual(
+    await a.locator(".bubble").filter({ hasText: /^离线/ }).allTextContents(),
+    ["离线第一条", "离线第二条"],
+  );
+  assert.equal(await a.getByText("未抵达的文字", { exact: true }).count(), 1);
+  console.log(
+    "PASS frozen socket loss, ordered foreground queue and re-encrypted retry",
+  );
   await a.locator("textarea").fill("续连成功");
   await click(a, "发送");
   await visible(b, "续连成功");
-  console.log("PASS two automatic resumes and new encrypted text");
+  console.log("PASS automatic resumes and new encrypted text");
+
+  // A network change can leave the socket apparently OPEN with no reply.
+  await a.workers()[0].evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (typeof data === "string" && JSON.parse(data).type === "PING") {
+        WebSocket.prototype.send = send;
+        return;
+      }
+      send.call(this, data);
+    };
+  });
+  await a.evaluate(() =>
+    navigator.connection.dispatchEvent(new Event("change")),
+  );
+  await a.getByText("已恢复加密连接", { exact: true }).nth(3).waitFor();
+  await visible(b, "续连成功");
+  console.log(
+    "PASS network change without online event and silent probe timeout",
+  );
+
+  // Negotiate a legacy client on the next connection. An unconfirmed text
+  // must stay unknown rather than being replayed to a peer without dedup.
+  await holdRecord(b);
+  await a.locator("textarea").fill("旧端未确认");
+  await click(a, "发送");
+  await visible(b, "旧端未确认");
+  await b.workers()[0].evaluate(() => {
+    self.WebSocket = class extends WebSocket {
+      constructor(url) {
+        super(url, ["room-limits-v1"]);
+      }
+    };
+    self.dropRecord();
+  });
+  await a.getByText("已恢复加密连接", { exact: true }).nth(4).waitFor();
+  assert.equal(await messageStatus(a, "旧端未确认").innerText(), "状态未知");
+  assert.equal(await b.getByText("旧端未确认", { exact: true }).count(), 1);
+  console.log("PASS legacy negotiation disables automatic text retries");
   await click(a, "结束");
   await click(a, "结束并销毁");
   await visible(a, "本机已清理");

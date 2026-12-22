@@ -7,6 +7,14 @@ import { MiB } from "./images";
 import { defaultLimits } from "../limits";
 import { Peer } from "./peer";
 import { QueueTrial } from "./queueTrial";
+import { encode, random } from "../worker/wire";
+import {
+  abandon,
+  flushTexts,
+  interrupted,
+  retryWindow,
+  type Delivery,
+} from "./delivery";
 import type { DirectConfig, DirectState } from "../shared";
 import workerUrl from "../worker/index.ts?worker&url";
 
@@ -33,6 +41,7 @@ export type Entry = {
   id: string;
   mine: boolean;
   text?: string;
+  delivery?: Delivery;
   bytes?: number;
   status?: MessageKey | "";
   offer?: Offer;
@@ -91,6 +100,19 @@ export function useRoom(invite: string, takeSecret: () => string) {
   const active = computed(
     () => !masked.value && phase.value === "active" && seconds.value > 0,
   );
+  const textRetry = ref(false);
+  // A foreground interruption may leave the composer open. After hiding,
+  // wait for validation AND an authenticated chat before revealing history.
+  const foregroundChat = ref(false);
+  const canText = computed(
+    () =>
+      active.value ||
+      (textRetry.value &&
+        foregroundChat.value &&
+        !masked.value &&
+        seconds.value > 0 &&
+        (phase.value === "offline" || phase.value === "handshake")),
+  );
   const canWake = computed(
     () =>
       !masked.value && ["waiting", "handshake", "active"].includes(phase.value),
@@ -114,6 +136,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
   let noticeTimer = 0;
   let clock = 0;
   let activeEpoch = 0;
+  let pendingTexts = false;
   let paired = false;
   let secret = takeSecret();
   let started = 0,
@@ -191,6 +214,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     alert.value = undefined;
     transfer.value = undefined;
     entries.value = [];
+    pendingTexts = false;
     masked.value = false;
     history.replaceState(null, "", "/");
   }
@@ -200,6 +224,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     seconds.value = Math.max(0, Math.ceil((deadline - now) / 1000));
     grace.value = Math.max(0, Math.ceil((limit - now) / 1000));
     if (deadline && !seconds.value) return finish("ttl");
+    if (pendingTexts) drain(now);
     for (const threshold of [300, 60]) {
       if (prior > threshold && seconds.value <= threshold)
         warn(paired ? "chatMinutes" : "inviteMinutes", {
@@ -211,13 +236,39 @@ export function useRoom(invite: string, takeSecret: () => string) {
     if (deadline && performance.now() >= deadline) tick();
     return active.value && !document.hidden;
   }
+  function drain(now: number) {
+    pendingTexts = flushTexts(
+      entries.value,
+      now,
+      Date.now(),
+      active.value && !document.hidden,
+      post,
+    );
+  }
+  function sendText(text: string) {
+    const now = performance.now();
+    if (dead || document.hidden || !canText.value || now >= deadline)
+      return false;
+    append({
+      id: encode(random(16)),
+      mine: true,
+      text,
+      bytes: bytes(text),
+      status: "queued",
+      delivery: {
+        until: Date.now() + retryWindow,
+        deadline: now + retryWindow,
+        attempted: false,
+      },
+    });
+    drain(now);
+    return true;
+  }
   function invalidate() {
     peer.disable();
     config.value = undefined;
     transfer.value = undefined;
-    for (const item of entries.value)
-      if (item.status === "sending" || item.status === "sent")
-        item.status = "unknown";
+    for (const item of entries.value) interrupted(item, textRetry.value);
   }
   function append(entry: Entry) {
     // Keep retained files accessible for release. Bound small files as well as bytes.
@@ -265,9 +316,14 @@ export function useRoom(invite: string, takeSecret: () => string) {
         clearTimeout(checkingTimer);
         pending = "";
         masked.value = false;
+        if (active.value) foregroundChat.value = true;
         break;
       case "STATUS": {
         const now = performance.now();
+        if (textRetry.value && !e.textRetry) {
+          for (const item of entries.value) interrupted(item, false);
+        }
+        textRetry.value = e.textRetry;
         if (waitingForWorker) {
           waitingForWorker = false;
           performance.measure("pianyu:worker-response", { start: clickedAt });
@@ -295,6 +351,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
         }
         phase.value = e.phase;
         tick();
+        if (active.value) foregroundChat.value = true;
         break;
       }
       case "LIMITS":
@@ -317,20 +374,24 @@ export function useRoom(invite: string, takeSecret: () => string) {
       case "TEXT": {
         append({
           id: e.id,
-          mine: e.mine,
+          mine: false,
           text: e.text,
           bytes: bytes(e.text),
-          status: e.mine ? "sending" : "",
         });
         break;
       }
       case "SENT":
+      case "UNSENT":
       case "RECEIVED": {
         const item = entries.value.find(
           (t) => t.id === e.id && t.mine && t.text !== undefined,
         );
-        if (item && e.type === "RECEIVED") item.status = "delivered";
-        else if (item?.status === "sending") item.status = "sent";
+        if (!item) break;
+        if (e.type === "RECEIVED") {
+          item.status = "delivered";
+          item.delivery = undefined;
+        } else if (e.type === "UNSENT" && item.delivery) abandon(item);
+        else if (item.status === "sending") item.status = "sent";
         break;
       }
       case "OFFER":
@@ -466,6 +527,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
   function hide() {
     if (!sessionId || dead) return;
     peer.close();
+    foregroundChat.value = false;
     masked.value = true;
     pending = "hidden";
     clearTimeout(checkingTimer);
@@ -517,6 +579,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
     used,
     live,
     active,
+    canText,
+    sendText,
     enabled,
     supported,
     held,

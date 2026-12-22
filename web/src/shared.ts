@@ -21,7 +21,7 @@ export type Command =
   | { type: "CREATE" | "DESTROY" | "CHECK_SESSION" | "NETWORK_HINT" }
   | { type: "JOIN"; invite: string; secret: string }
   | { type: "VISIBILITY"; hidden: boolean }
-  | { type: "SEND_TEXT"; text: string }
+  | { type: "SEND_TEXT"; id: string; text: string; until: number }
   | { type: "OFFER_FILE"; file: File; kind: Kind; direct?: string }
   | { type: "SIGNAL"; signal: Signal }
   | { type: "FRAME"; id: string; data: ArrayBuffer }
@@ -47,12 +47,13 @@ export type RoomEvent =
       phase: Phase;
       remainingMs: number;
       graceMs?: number;
+      textRetry: boolean;
     }
   | { type: "INVITE"; url: string }
   | { type: "SAFETY_CODE"; code: string }
   | { type: "CHECKING" | "REVALIDATED" }
-  | { type: "TEXT"; id: string; text: string; mine: boolean }
-  | { type: "SENT" | "RECEIVED"; id: string }
+  | { type: "TEXT"; id: string; text: string }
+  | { type: "SENT" | "RECEIVED" | "UNSENT"; id: string }
   | { type: "OFFER"; offer: Offer; mine: boolean; direct?: boolean }
   | { type: "TRANSFER_STARTED"; id: string }
   | { type: "PROGRESS"; id: string; bytes: number }

@@ -26,6 +26,8 @@ export function usePageLifecycle(
     () => (document.hidden ? suspend() : resume()),
     opts,
   );
+  document.addEventListener("freeze", suspend, opts);
+  document.addEventListener("resume", resume, opts);
   window.addEventListener(
     "pagehide",
     (e) => (e.persisted ? suspend() : exit()),
@@ -38,14 +40,7 @@ export function usePageLifecycle(
     },
     opts,
   );
-  window.addEventListener(
-    "online",
-    () => {
-      network();
-      resume();
-    },
-    opts,
-  );
+  window.addEventListener("online", network, opts);
   const connection = (navigator as Navigator & { connection?: EventTarget })
     .connection;
   // Two different networks may both report the same transport type.

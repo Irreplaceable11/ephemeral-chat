@@ -34,6 +34,9 @@ const {
   dual,
   config,
   active,
+  canText,
+  sendText,
+  grace,
   valid,
   post,
   warn,
@@ -59,13 +62,19 @@ watch(route, () => {
 watch(active, (ok) => {
   if (!ok) promptDirect.value = false;
 });
+watch(canText, (ok) => {
+  if (!ok) {
+    pickingEmoji.value = false;
+    composing = false;
+  }
+});
 const stream = ref<HTMLElement>();
 const editor = ref<HTMLTextAreaElement>();
 const draft = ref("");
 const pickingEmoji = ref(false);
 function insertEmoji(token: string) {
   const input = editor.value;
-  if (!input || !active.value) return;
+  if (!input || !canText.value) return;
   input.setRangeText(token, input.selectionStart, input.selectionEnd, "end");
   draft.value = input.value;
   pickingEmoji.value = false;
@@ -81,7 +90,7 @@ let composing = false;
 let compositionEnd = -Infinity;
 function remember() {
   const list = stream.value;
-  if (!list || !active.value || !list.clientHeight) return;
+  if (!list || !canText.value || !list.clientHeight) return;
   if (list.scrollHeight - list.scrollTop - list.clientHeight <= 64) {
     anchor = undefined;
     unseen.value = 0;
@@ -95,7 +104,7 @@ function remember() {
 }
 function restore() {
   const list = stream.value;
-  if (!list || !active.value) return;
+  if (!list || !canText.value) return;
   const first = anchor && document.getElementById(anchor.id);
   if (first && anchor) list.scrollTop = first.offsetTop - anchor.offset;
   else list.scrollTop = list.scrollHeight;
@@ -116,9 +125,9 @@ function resize() {
   restore();
 }
 function send() {
-  if (!valid() || composing || !draft.value.trim()) return;
+  if (!canText.value || composing || !draft.value.trim()) return;
   if (!textRecord(draft.value)) return warn("tooLong");
-  post({ type: "SEND_TEXT", text: draft.value });
+  if (!sendText(draft.value)) return;
   draft.value = "";
   void nextTick(resize);
 }
@@ -364,7 +373,16 @@ onUnmounted(() => {
     @dragover.prevent
     @paste="paste"
   >
-    <div class="chat-heading">
+    <div v-if="!active" class="chat-heading" role="status">
+      <small
+        >{{ $t(phase === "offline" && grace ? "peerOffline" : "offline") }}
+        <template v-if="phase === 'offline' && grace">
+          · {{ $t("grace", { seconds: grace }) }}</template
+        >
+        <br />{{ $t("queueHint") }}
+      </small>
+    </div>
+    <div v-else class="chat-heading">
       <strong v-if="!config"><MessagesSquare />{{ $t("chat") }}</strong>
       <button
         v-else
@@ -373,7 +391,15 @@ onUnmounted(() => {
         :title="$t(route === 'relay' ? 'directTitle' : 'stopDirect')"
         @click="route === 'relay' ? (promptDirect = true) : peer.close()"
       >
-        <Zap />{{ $t(dual ? "directDual" : route === "connecting" ? "directConnecting" : route) }}
+        <Zap />{{
+          $t(
+            dual
+              ? "directDual"
+              : route === "connecting"
+                ? "directConnecting"
+                : route,
+          )
+        }}
         <span v-if="route === 'direct' && rtt !== undefined">{{ rtt }} ms</span>
         <X v-if="route !== 'relay'" />
       </button>
@@ -405,7 +431,7 @@ onUnmounted(() => {
               ><FileText /><bdi>{{ entry.offer.name }}</bdi></b
             >
             <div>{{ size(entry.offer.size) }}</div>
-            <div v-if="entry.blob" class="actions">
+            <div v-if="entry.blob && active" class="actions">
               <button
                 v-if="entry.offer.kind === 'image'"
                 @click="showImage(entry.blob)"
@@ -540,7 +566,9 @@ onUnmounted(() => {
         </button>
         <button
           class="icon"
-          :disabled="!!transfer || (route !== 'relay' && route !== 'direct')"
+          :disabled="
+            !active || !!transfer || (route !== 'relay' && route !== 'direct')
+          "
           :title="$t('chooseImage')"
           :aria-label="$t('chooseImage')"
           @click="pick('image')"
@@ -549,7 +577,9 @@ onUnmounted(() => {
         </button>
         <button
           class="icon"
-          :disabled="!!transfer || (route !== 'relay' && route !== 'direct')"
+          :disabled="
+            !active || !!transfer || (route !== 'relay' && route !== 'direct')
+          "
           :title="$t('chooseFile')"
           :aria-label="$t('chooseFile')"
           @click="pick('file')"
@@ -567,7 +597,11 @@ onUnmounted(() => {
         </button>
       </div>
     </div>
-    <Sheet v-if="pickingEmoji" :title="$t('emoji')" @close="pickingEmoji = false">
+    <Sheet
+      v-if="pickingEmoji && canText"
+      :title="$t('emoji')"
+      @close="pickingEmoji = false"
+    >
       <EmojiPicker @pick="insertEmoji" />
     </Sheet>
     <Sheet
