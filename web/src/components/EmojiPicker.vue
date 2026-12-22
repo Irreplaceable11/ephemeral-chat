@@ -1,53 +1,55 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { onMounted, ref, shallowRef } from "vue";
 import { ChevronLeft, ChevronRight } from "lucide-vue-next";
-import { pageSize, pages, parts, tokens } from "./catalog";
-import Tile from "./Tile.vue";
 
-const props = defineProps<{ text?: string }>();
 defineEmits<{ pick: [token: string] }>();
 const page = ref(0);
-const start = computed(() => page.value * pageSize);
-const message = computed(() => parts(props.text ?? ""));
+const groups = shallowRef<string[][]>();
+const failed = ref(false);
+async function load() {
+  failed.value = false;
+  try {
+    groups.value = (await import("./emoji.json")).default;
+  } catch {
+    failed.value = true;
+  }
+}
+onMounted(load);
 </script>
 
 <template>
-  <template v-if="text !== undefined">
-    <template v-for="(part, i) in message" :key="i">
-      <template v-if="part.id === undefined">{{ part.text }}</template>
-      <Tile v-else :id="part.id" :label="part.text" />
-    </template>
-  </template>
-  <template v-else>
+  <template v-if="groups">
     <div class="emoji-grid">
       <button
-        v-for="(token, i) in tokens.slice(start, start + pageSize)"
+        v-for="token in groups[page]"
         :key="token"
         :aria-label="token"
         :title="token"
         @click="$emit('pick', token)"
       >
-        <Tile :id="start + i" :label="token" />
+        {{ token }}
       </button>
     </div>
     <div class="emoji-nav">
       <button
         class="icon"
         :aria-label="$t('emojiPrevious')"
-        @click="page = (page + pages - 1) % pages"
+        @click="page = (page + groups.length - 1) % groups.length"
       >
         <ChevronLeft />
       </button>
-      <span aria-live="polite">{{ page + 1 }} / {{ pages }}</span>
+      <span aria-live="polite">{{ page + 1 }} / {{ groups.length }}</span>
       <button
         class="icon"
         :aria-label="$t('emojiNext')"
-        @click="page = (page + 1) % pages"
+        @click="page = (page + 1) % groups.length"
       >
         <ChevronRight />
       </button>
     </div>
   </template>
+  <button v-else-if="failed" @click="load">{{ $t("emojiRetry") }}</button>
+  <progress v-else :aria-label="$t('emoji')" />
 </template>
 
 <style>
@@ -59,8 +61,11 @@ const message = computed(() => parts(props.text ?? ""));
   min-height: 44px;
   height: min(13vw, 60px);
   padding: 0;
-  font-size: 11px;
-  overflow-wrap: anywhere;
+  font-family:
+    "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: clamp(24px, 8vw, 32px);
+  line-height: 1;
+  overflow: hidden;
 }
 .emoji-nav {
   display: flex;

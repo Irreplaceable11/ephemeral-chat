@@ -20,7 +20,7 @@ import { textRecord } from "../worker/wire";
 import { decode, encodeImage, MiB } from "../session/images";
 import type { Kind } from "../shared";
 import Sheet from "./Sheet.vue";
-import EmojiContent from "./EmojiContent.vue";
+import EmojiPicker from "./EmojiPicker.vue";
 import "./conversation.css";
 
 const emit = defineEmits<{ details: [] }>();
@@ -63,7 +63,6 @@ const stream = ref<HTMLElement>();
 const editor = ref<HTMLTextAreaElement>();
 const draft = ref("");
 const pickingEmoji = ref(false);
-const emojiPattern = /[\p{Emoji_Presentation}\uFE0F]/u;
 function insertEmoji(token: string) {
   const input = editor.value;
   if (!input || !active.value) return;
@@ -426,14 +425,7 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
-          <div v-else class="bubble" dir="auto">
-            <EmojiContent
-              v-if="entry.text && emojiPattern.test(entry.text)"
-              :text="entry.text"
-              @ready="restore"
-            />
-            <template v-else>{{ entry.text }}</template>
-          </div>
+          <div v-else class="bubble" dir="auto">{{ entry.text }}</div>
           <small v-if="entry.status">
             <CheckCheck v-if="entry.status === 'delivered'" />{{
               entry.status && $t(entry.status)
@@ -576,7 +568,7 @@ onUnmounted(() => {
       </div>
     </div>
     <Sheet v-if="pickingEmoji" :title="$t('emoji')" @close="pickingEmoji = false">
-      <EmojiContent @pick="insertEmoji" />
+      <EmojiPicker @pick="insertEmoji" />
     </Sheet>
     <Sheet
       v-if="preparing || selected || preview"

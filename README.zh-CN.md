@@ -98,7 +98,10 @@ STUN_PUBLIC_URL=stun:chat.example.org:3478
 ```
 
 - 上例采用默认直连上限。文件可设 1–100 MiB，处理后的图片可设 1–15 MiB，协商超时可设 3000–30000 毫秒。任一值越界或格式错误会关闭直连入口，中转仍可用。
-- 内置监听与地址发布相互独立。使用可信外部 STUN 时，设置 `STUN_ENABLED=false` 并填写外部 `STUN_PUBLIC_URL`，本机无需开放 UDP 端口。多个地址可用 `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`，与单地址合并去重后最多 4 个。单个地址失败时仍会检查其余路径。双方授权前可查看服务列表，授权后各服务可见来源地址和端口。
+- **自建和外部 STUN 同时使用**。如果自建服务器只有 IPv4，可保留上例所有设置，另加一行 `STUN_PUBLIC_URLS=stun:stun.cloudflare.com:3478`，让支持 IPv6 的设备也能通过 [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) 发现 IPv6 地址。无需给自建服务器添加 AAAA 记录。
+- **仅使用外部 STUN**。保留 `P2P_ENABLED=true`，设置 `STUN_ENABLED=false`，将 `STUN_PUBLIC_URL` 换成可信外部地址。本机无需开放 UDP 端口。
+
+`STUN_PUBLIC_URLS` 已存在时，在同一行用英文逗号追加地址。与 `STUN_PUBLIC_URL` 合并去重后最多 4 个。双方可在授权前查看服务列表。授权后，即使自建服务正常，浏览器也可能联系所有列出的服务，各服务可见来源 IP 和端口。
 
 ### 保护公网 STUN 端口
 
@@ -130,6 +133,7 @@ curl -fsS https://chat.example.org/v1/limits
 ```
 
 1. 自建时确认 UDP 3478 由 `ephemeral-relay` 监听。上例的接口响应应包含 `p2pFile: 100`、`p2pImage: 15`、`p2pTimeout: 8000` 和 `stun: "stun:chat.example.org:3478"`。接口只说明已下发配置。
+   同时使用上例的 Cloudflare 服务时，还应看到 `stunExtra: "stun:stun.cloudflare.com:3478"`。
 2. 在外网使用 [coturn 的 STUN 客户端](https://manpages.debian.org/bookworm/coturn/turnutils_stunclient.1.en.html)执行 `turnutils_stunclient -p 3478 192.0.2.10`，将示例 IP 换成 STUN 域名解析出的公网 IPv4 地址。确认收到客户端的映射地址。
 3. 用两个不同网络的设备刷新页面并进入新房间。保持双方页面在前台，核对安全码，依次点击「中转 · 直连」「请求直连」，对方点击「同意直连」。看到「P2P 直连」或「P2P ×2」后，传一个小文件并核对内容。关闭直连后确认文字仍能送达。
 
@@ -183,9 +187,9 @@ curl -fsS https://chat.example.org/v1/limits
 
 **2. 配置 Nginx。** 将包内的 `nginx.conf.example` 复制到 Nginx 的 `http {}` 内会加载的位置，例如 `/etc/nginx/conf.d/pianyu.conf`。替换所有 `chat.example.org`、证书路径和 `root`。示例假设解压在 `/srv` 下，Nginx 需能读取 `/srv/ephemeral-chat/web`。启用 `http_auth_request_module`，并在 `http {}` 中加载 `mime.types`。示例关闭了站点的访问和错误日志，以免记录邀请路径。
 
-仓库中的 Nginx 示例已开启 Gzip，可压缩 JavaScript、CSS 和 WebAssembly（WASM）。浏览器可缓存 `/assets/` 下文件名带 8 位构建哈希的 JS、CSS、WASM 和 WebP 一年。更新这些文件时，请一并部署构建生成的新文件名和对应的 HTML。HTML、邀请页和 API 响应仍使用 `Cache-Control: no-store`，API 不启用 Gzip。
+仓库中的 Nginx 示例已开启 Gzip，可压缩 JavaScript、CSS 和 WebAssembly（WASM）。浏览器可缓存 `/assets/` 下文件名带 8 位构建哈希的 JS、CSS 和 WASM 一年。更新这些文件时，请一并部署构建生成的新文件名和对应的 HTML。HTML、邀请页和 API 响应仍使用 `Cache-Control: no-store`，API 不启用 Gzip。
 
-表情面板包含 450 个 [Google Noto 3D](https://github.com/googlefonts/noto-emoji/tree/3f09871afd5de7289104b2feb6192f5c196af32a/3D/png/72) 表情，随构建附带[许可和修改说明](web/public/noto-license.txt)。每 30 张原图合为一张同源 WebP，打开面板、翻页或显示含表情的消息时按组加载。消息发送标准 Unicode 字符，沿用文本加密。每条消息最多将 64 个支持的表情显示为图片，超出部分、未收录的组合以及图片加载失败时使用系统字体。浏览器可跨房间缓存公共素材，缓存未命中时服务器可看到请求的分组和时间。启动本地中继和生产预览后，在 `web/` 运行 `node test/noto.mjs` 验证收发、回退与缓存。
+表情面板按需加载 450 个常用 Emoji 字符，选择后插入光标位置。面板和聊天消息都使用设备自带字体，无需下载表情图片或字体。Emoji 随文字一起加密发送，可直接复制。不同设备的样式可能不同，旧系统可能无法显示部分新表情。启动本地中转和前端后，在 `web/` 运行 `node test/emoji.mjs` 验证收发和网络请求。
 
 示例使用 `listen 443 ssl http2;`，需要 Nginx 的 HTTP/2 模块。使用 Nginx 1.25.1 及以上版本时，改用 `listen 443 ssl;` 和单独一行 `http2 on;`。WebSocket 仍通过 HTTP/1.1 升级。
 

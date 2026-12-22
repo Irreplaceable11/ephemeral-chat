@@ -2,6 +2,18 @@
 
 ## 未发布 / Unreleased
 
+## v0.4.1
+
+### 中文
+
+- 表情面板和消息改用系统自带的 Emoji 字体，保留 450 个常用表情，移除表情图片下载。
+- 中英文部署指南补充了直连、自建与外部 STUN 配置、端口防护、验证和故障排查。外部 STUN 仍需手动配置。
+
+### English
+
+- The picker and messages now use system emoji fonts. All 450 picker entries remain available without image downloads.
+- Both deployment guides now cover direct transfers, self-hosted and external STUN, port protection, verification and troubleshooting. External STUN remains opt-in.
+
 ## v0.4.0
 
 ### 中文

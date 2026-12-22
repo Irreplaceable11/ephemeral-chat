@@ -98,7 +98,10 @@ STUN_PUBLIC_URL=stun:chat.example.org:3478
 ```
 
 - The example uses the default direct limits. The valid ranges are 1–100 MiB per file, 1–15 MiB per processed image and 3000–30000 ms for setup. A malformed or out-of-range number disables direct transfers. The relay remains available.
-- The listener and published URLs are independent. For trusted external STUN, set `STUN_ENABLED=false` and supply the external `STUN_PUBLIC_URL`. No local UDP port is needed. For multiple endpoints use `STUN_PUBLIC_URLS=stun:stun4.example.org:3478,stun:stun6.example.org:3478`. The combined list includes up to four distinct addresses. If one fails, the browser can try other paths. Both people see the endpoints before consent. After consent, each endpoint can see the source address and port.
+- **Self-hosted and external STUN together**. If your server has only IPv4, keep the settings above and add `STUN_PUBLIC_URLS=stun:stun.cloudflare.com:3478` on its own line. Devices with IPv6 connectivity can then use [Cloudflare STUN](https://developers.cloudflare.com/realtime/turn/) to discover their IPv6 addresses. Your server needs no AAAA record.
+- **External STUN only**. Keep `P2P_ENABLED=true`, set `STUN_ENABLED=false` and replace `STUN_PUBLIC_URL` with a trusted external endpoint. No local UDP port is needed.
+
+If `STUN_PUBLIC_URLS` already exists, append addresses on the same line, separated by commas. The combined list includes up to four distinct addresses. Both people can review the list before consent. After consent, browsers may contact every listed endpoint even when the local service works. Each contacted service can see the source IP address and port.
 
 ### Protect the public STUN port
 
@@ -130,6 +133,7 @@ curl -fsS https://chat.example.org/v1/limits
 ```
 
 1. For self-hosted STUN, check that `ephemeral-relay` owns UDP 3478. With the example settings the API should report `p2pFile: 100`, `p2pImage: 15`, `p2pTimeout: 8000` and `stun: "stun:chat.example.org:3478"`. This confirms what clients receive.
+   If you added Cloudflare as shown above, also check for `stunExtra: "stun:stun.cloudflare.com:3478"`.
 2. From an external network, run `turnutils_stunclient -p 3478 192.0.2.10` with [coturn’s STUN client](https://manpages.debian.org/bookworm/coturn/turnutils_stunclient.1.en.html). Replace the example IP with the public IPv4 address of your STUN hostname. Check that the response contains the client’s mapped address.
 3. Refresh two devices on different networks and join a new room. Keep both pages visible and compare safety codes. Select **Relay · Go direct** and **Request P2P**. The other person selects **Allow P2P**. Once **P2P** or **P2P ×2** appears, transfer a small file and compare its contents. Disconnect P2P and verify text delivery.
 
@@ -183,9 +187,9 @@ Write one unquoted `KEY=value` per line, with comments on separate lines startin
 
 **2. Configure Nginx.** Copy the bundled `nginx.conf.example` to a file included by the `http {}` block, such as `/etc/nginx/conf.d/pianyu.conf`. Replace every occurrence of `chat.example.org`, both certificate paths and the `root` path. The example assumes extraction under `/srv`. Nginx needs read access to `/srv/ephemeral-chat/web`, the `http_auth_request_module` module and `mime.types` included in `http {}`. The example disables site access and error logs to keep invitation paths private.
 
-The repository’s Nginx example enables Gzip for JavaScript, CSS and WebAssembly (WASM). Browsers can cache JS, CSS, WASM and WebP files under `/assets/` for one year when their names include an eight-character build hash. Deploy the new hashed filenames and matching HTML together on each update. HTML, invitation pages and API responses keep `Cache-Control: no-store`. Gzip is disabled for the API.
+The repository’s Nginx example enables Gzip for JavaScript, CSS and WebAssembly (WASM). Browsers can cache JS, CSS and WASM files under `/assets/` for one year when their names include an eight-character build hash. Deploy the new hashed filenames and matching HTML together on each update. HTML, invitation pages and API responses keep `Cache-Control: no-store`. Gzip is disabled for the API.
 
-The picker includes 450 [Google Noto 3D emoji](https://github.com/googlefonts/noto-emoji/tree/3f09871afd5de7289104b2feb6192f5c196af32a/3D/png/72). Builds include the [license and modification notice](web/public/noto-license.txt). The picker and messages load same-origin WebP sheets of 30 emoji on demand. Messages carry standard Unicode characters as encrypted text. Each message renders up to 64 supported emoji as images. Extra emoji, unsupported sequences and failed image loads fall back to the system font. Browsers can reuse public sheets across rooms. Cache misses reveal the requested group and time to the server. With the local relay and production preview running, run `node test/noto.mjs` in `web/` to check messaging, fallback and caching.
+The picker loads a list of 450 common emoji on demand and inserts the selected character at the cursor. The picker and messages use system fonts without fetching emoji artwork or fonts. Emoji travel as encrypted text and can be copied. Appearance varies by device, and older systems may lack newer emoji. With the local relay and frontend running, run `node test/emoji.mjs` in `web/` to verify messaging and network requests.
 
 The example uses `listen 443 ssl http2;` and requires the Nginx HTTP/2 module. On Nginx 1.25.1 or later, use `listen 443 ssl;` and a separate `http2 on;` directive. WebSocket upgrades still use HTTP/1.1.
 

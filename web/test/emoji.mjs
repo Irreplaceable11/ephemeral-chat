@@ -11,12 +11,8 @@ const executablePath = [
 const browser = await chromium.launch({ executablePath });
 const click = (page, name) =>
   page.getByRole("button", { name, exact: true }).click();
-const decode = (page, selector) =>
-  page
-    .locator(selector)
-    .first()
-    .evaluate((img) => img.decode());
 const requests = [];
+const catalogs = [];
 const errors = [];
 try {
   const a = await browser.newPage({
@@ -32,7 +28,12 @@ try {
         errors.push(e.text());
     });
     p.on("request", (r) => {
-      if (/EmojiView-|noto-|\.webp/.test(r.url())) requests.push(r.url());
+      if (/\/emoji(?:\.json|-[\w-]+\.js)/.test(r.url())) catalogs.push(p);
+      if (
+        ["image", "font"].includes(r.resourceType()) &&
+        !r.url().endsWith("/favicon.ico")
+      )
+        requests.push(r.url());
     });
   }
   async function pair() {
@@ -51,12 +52,13 @@ try {
   await click(b, "发送");
   await a.getByText("普通消息", { exact: true }).waitFor();
   assert.deepEqual(requests, []);
+  assert.equal(catalogs.length, 0);
   const editor = a.locator("textarea");
   await editor.fill("前后");
   await editor.evaluate((el) => el.setSelectionRange(1, 1));
   await click(a, "表情");
-  await decode(a, ".emoji-grid img");
-  assert.equal(requests.filter((x) => x.endsWith(".webp")).length, 1);
+  await a.locator(".emoji-grid").waitFor();
+  assert.equal(await a.locator(".emoji-grid img").count(), 0);
   assert.ok(
     await a
       .locator("dialog")
@@ -66,7 +68,8 @@ try {
   assert.equal(await editor.inputValue(), "前😂后");
   await click(a, "发送");
   for (const p of [a, b]) {
-    await decode(p, ".bubble .emoji-tile img");
+    await p.getByText("前😂后", { exact: true }).waitFor();
+    assert.equal(await p.locator(".bubble img").count(), 0);
     assert.equal(await p.locator(".bubble").last().textContent(), "前😂后");
     const copied = await p
       .locator(".bubble")
@@ -80,48 +83,35 @@ try {
       });
     assert.equal(copied, "前😂后");
   }
-  assert.equal(requests.filter((x) => x.endsWith(".webp")).length, 2);
+  assert.equal(catalogs.includes(b), false);
   await click(a, "表情");
   const seen = new Set();
   for (let i = 0; i < 15; i++) {
-    await decode(a, ".emoji-grid img");
-    for (const name of await a
-      .locator(".emoji-grid button")
-      .evaluateAll((elements) => elements.map((el) => el.title)))
+    await a.locator(".emoji-grid").waitFor();
+    for (const name of await a.locator(".emoji-grid button").allTextContents())
       seen.add(name);
     await click(a, "下一页表情");
   }
   assert.equal(seen.size, 450);
-  assert.equal(new Set(requests.filter((x) => x.endsWith(".webp"))).size, 15);
+  assert.deepEqual(requests, []);
   await click(a, "关闭");
   await pair();
   await click(a, "表情");
-  await decode(a, ".emoji-grid img");
-  const bytes = await a.evaluate(() =>
-    performance
-      .getEntriesByType("resource")
-      .filter((r) => r.name.endsWith(".webp"))
-      .map((r) => r.transferSize),
-  );
-  assert.deepEqual(bytes, [0]);
+  await a.locator(".emoji-grid").waitFor();
+  await click(a, "上一页表情");
+  await a.getByText("15 / 15", { exact: true }).waitFor();
   await click(a, "关闭");
-  const broken = /\/noto-4-[\w-]+\.webp$/;
-  await b.route(broken, (route) =>
-    route.fulfill({ contentType: "image/webp", body: "invalid" }),
-  );
-  const attempted = b.waitForResponse((r) => broken.test(r.url()));
-  await editor.fill("👋👍🏽");
+  const message = "👋👍🏽👩‍👩‍👧‍👦🇨🇳❤︎☀" + "😂".repeat(70);
+  await editor.fill(message);
   await click(a, "发送");
-  await attempted;
-  await b.waitForFunction(() => {
-    const bubble = document.querySelector(".bubble");
-    return (
-      bubble?.textContent === "👋👍🏽" && !bubble.querySelector(".emoji-tile")
-    );
-  });
+  await b.getByText(message, { exact: true }).waitFor();
+  assert.equal(await b.locator(".bubble").textContent(), message);
+  assert.equal(await b.locator(".bubble *").count(), 0);
+  assert.deepEqual(requests, []);
+  assert.equal(catalogs.includes(b), false);
   assert.deepEqual(errors, []);
   console.log(
-    "PASS cold room, plain text, 450 emoji, cursor insertion, peer display and cached second room",
+    "PASS 450 native emoji, selection, copy, encrypted Unicode and no image or font requests",
   );
 } finally {
   if (errors.length) console.error(errors);

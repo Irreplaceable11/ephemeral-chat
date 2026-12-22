@@ -20,7 +20,7 @@ map $http_upgrade $pianyu_connection {
 # Cache only successful responses for fingerprinted Vite assets.
 map "$status:$uri" $pianyu_cache {
     default "no-store";
-    "~^(200|206|304):/assets/[\w.-]+-[\w-]{8}\.(js|css|wasm|webp)$" "public, max-age=31536000, immutable";
+    "~^(200|206|304):/assets/[\w.-]+-[\w-]{8}\.(js|css|wasm)$" "public, max-age=31536000, immutable";
 }
 
 server {
