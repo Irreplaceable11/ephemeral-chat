@@ -29,6 +29,16 @@ test("text padding preserves the original strict JSON schema", () => {
   }
 });
 
+test("negotiated order is carried inside the padded text record only", () => {
+  const id = encode(random(16));
+  const text = "A reply";
+  const data = textRecord(text, id, 42);
+  assert.equal(data.length % 256, 0);
+  assert.deepEqual(read(data), { id, text, order: 42 });
+  assert.throws(() => fields(read(data), "id text"));
+  assert.equal(textRecord("\u0001".repeat(7795) + "aa", id, 42), undefined);
+});
+
 test("reject overflows before sealing, including JSON escapes", () => {
   assert.equal(textRecord("a".repeat(8193)), undefined);
   assert.equal(textRecord("\u0001".repeat(8192)), undefined);

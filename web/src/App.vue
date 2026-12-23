@@ -51,6 +51,7 @@ const {
   live,
   active,
   canText,
+  queuePaused,
   enabled,
   supported,
   warn,
@@ -226,7 +227,10 @@ async function showQr() {
         <p><Clock3 />{{ $t(epoch ? "chatDuration" : "inviteDuration") }}</p>
         <SafetyCode v-if="active && safetyCode" :code="safetyCode" />
         <hr />
-        <small>{{ $t(epoch ? "usedInvite" : "singleUse") }}</small>
+        <small
+          >{{ $t(epoch ? "usedInvite" : "singleUse") }}
+          {{ $t("refreshHint") }}</small
+        >
         <small v-if="active"
           >{{ $t("dropHint") }} {{ $t("limits", limits) }}</small
         >
@@ -243,12 +247,13 @@ async function showQr() {
           :room="room"
         />
         <div v-if="!canText" class="stage">
-          <div v-if="!reveal" class="card">
+          <div v-if="!reveal || queuePaused" class="card">
             <div class="badge"><WifiOff /></div>
             <h2>
               {{ $t(phase === "offline" && grace ? "peerOffline" : title) }}
             </h2>
-            <p v-if="grace">{{ $t("grace", { seconds: grace }) }}</p>
+            <p v-if="queuePaused">{{ $t("queuePaused") }}</p>
+            <p v-else-if="grace">{{ $t("grace", { seconds: grace }) }}</p>
             <button class="danger" @click="modal = 'exit'">
               {{ $t("destroy") }}
             </button>

@@ -5,6 +5,13 @@ import LandingRings from "./LandingRings.vue";
 
 defineProps<{ joining: boolean }>();
 defineEmits<{ start: [] }>();
+// No room marker in storage or history. A reload can also be an idle home page.
+const reloaded =
+  ("wasDiscarded" in document && document.wasDiscarded) ||
+  (
+    performance.getEntriesByType("navigation")[0] as
+      PerformanceNavigationTiming | undefined
+  )?.type === "reload";
 </script>
 
 <template>
@@ -22,6 +29,7 @@ defineEmits<{ start: [] }>();
         ><span>{{ $t("period") }}</span>
       </h1>
       <p v-if="joining">{{ $t("trust") }}<br />{{ $t("joinHint") }}</p>
+      <p v-else-if="reloaded" role="status">{{ $t("reloadHint") }}</p>
       <template v-else>
         <p class="day-copy">{{ $t("dayCopy") }}</p>
         <p class="night-copy">{{ $t("nightOne") }}<br />{{ $t("nightTwo") }}</p>

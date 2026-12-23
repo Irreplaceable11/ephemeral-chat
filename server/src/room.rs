@@ -124,6 +124,13 @@ impl Room {
                 .all(|s| s.link.as_ref().is_some_and(|l| l.text_retry))
         {
             data["textRetry"] = json!(true);
+            if self
+                .seats
+                .iter()
+                .all(|s| s.link.as_ref().is_some_and(|l| l.text_order))
+            {
+                data["textOrder"] = json!(true);
+            }
         }
         if let Some(grace) = peer.grace {
             data["graceEndsAt"] = json!(self.app.timestamp(grace))

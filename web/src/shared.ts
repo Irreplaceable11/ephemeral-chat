@@ -1,4 +1,5 @@
 import type { MessageKey } from "./messages";
+export const directPromptMs = 30_000;
 export type Kind = "file" | "image";
 export type DirectConfig = {
   fileMiB: number;
@@ -21,7 +22,13 @@ export type Command =
   | { type: "CREATE" | "DESTROY" | "CHECK_SESSION" | "NETWORK_HINT" }
   | { type: "JOIN"; invite: string; secret: string }
   | { type: "VISIBILITY"; hidden: boolean }
-  | { type: "SEND_TEXT"; id: string; text: string; until: number }
+  | {
+      type: "SEND_TEXT";
+      id: string;
+      text: string;
+      until: number;
+      order: number;
+    }
   | { type: "OFFER_FILE"; file: File; kind: Kind; direct?: string }
   | { type: "SIGNAL"; signal: Signal }
   | { type: "FRAME"; id: string; data: ArrayBuffer }
@@ -48,11 +55,12 @@ export type RoomEvent =
       remainingMs: number;
       graceMs?: number;
       textRetry: boolean;
+      textOrder: boolean;
     }
   | { type: "INVITE"; url: string }
   | { type: "SAFETY_CODE"; code: string }
   | { type: "CHECKING" | "REVALIDATED" }
-  | { type: "TEXT"; id: string; text: string }
+  | { type: "TEXT"; id: string; text: string; order?: number }
   | { type: "SENT" | "RECEIVED" | "UNSENT"; id: string }
   | { type: "OFFER"; offer: Offer; mine: boolean; direct?: boolean }
   | { type: "TRANSFER_STARTED"; id: string }

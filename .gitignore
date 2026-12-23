@@ -3,6 +3,7 @@ web/node_modules/
 web/dist/
 web/dist-bench/
 web/test-results/
+.playwright-mcp/
 *.local
 *.log
 relay.env

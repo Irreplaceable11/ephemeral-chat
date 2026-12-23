@@ -34,9 +34,9 @@ export function record(type: number, payload: object) {
   return data;
 }
 // A 16-byte base64url ID always occupies 22 unescaped ASCII bytes.
-export function textRecord(text: string, id = "A".repeat(22)) {
+export function textRecord(text: string, id = "A".repeat(22), order?: number) {
   if (!text.trim() || utf8.encode(text).length > 8192) return;
-  const data = record(3, { id, text });
+  const data = record(3, { id, text, order });
   const max = 48 * 1024 - 66 - 1088 - 1184; // First message in a hybrid chain
   if (data.length > max) return;
   // Trailing JSON whitespace keeps the original strict field set.

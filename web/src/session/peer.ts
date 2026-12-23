@@ -1,4 +1,5 @@
 import type { Command, DirectConfig, DirectState, Signal } from "../shared";
+import { directPromptMs } from "../shared.ts";
 import { check, encode, random } from "../worker/wire.ts";
 import type { QueueTrial } from "./queueTrial.ts";
 import { Stripe, type Lane } from "./stripe.ts";
@@ -168,7 +169,7 @@ export class Peer {
   request() {
     if (!this.config || this.id || !this.hooks.available()) return;
     this.id = encode(random(16));
-    this.set("requesting", 30000);
+    this.set("requesting", directPromptMs);
     this.send("request");
   }
   accept() {
@@ -209,9 +210,9 @@ export class Peer {
         });
         return;
       }
-      this.nextPrompt = performance.now() + 30000;
+      this.nextPrompt = performance.now() + directPromptMs;
       this.id = s.id;
-      this.set("incoming", 30000);
+      this.set("incoming", directPromptMs);
       return;
     }
     if (!this.id || s.id !== this.id) return;

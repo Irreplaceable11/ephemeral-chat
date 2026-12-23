@@ -2,15 +2,17 @@ import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
 import { i18n } from "../i18n";
 import type { MessageKey } from "../messages";
 import type { Command, Phase, Response, Request, Offer } from "../shared";
+import { directPromptMs } from "../shared";
 import { usePageLifecycle, useWakeLock } from "./lifecycle";
 import { MiB } from "./images";
 import { defaultLimits } from "../limits";
 import { Peer } from "./peer";
 import { QueueTrial } from "./queueTrial";
-import { encode, random } from "../worker/wire";
+import { encode, random, textRecord } from "../worker/wire";
 import {
   abandon,
   flushTexts,
+  incomingIndex,
   interrupted,
   retryWindow,
   type Delivery,
@@ -40,14 +42,13 @@ let scriptUrl: string | undefined;
 export type Entry = {
   id: string;
   mine: boolean;
-  text?: string;
   delivery?: Delivery;
   bytes?: number;
   status?: MessageKey | "";
   offer?: Offer;
   blob?: Blob;
   divider?: MessageKey;
-};
+} & ({ text: string; order: number } | { text?: undefined; order?: undefined });
 export const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 export function useRoom(invite: string, takeSecret: () => string) {
@@ -82,6 +83,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
   );
   const seconds = ref(0);
   const grace = ref(0);
+  const queuePaused = ref(false);
+  const directWait = ref(0);
   const entries = ref<Entry[]>([]);
   const trimmed = ref(false);
   const transfer = ref<{
@@ -108,6 +111,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
     () =>
       active.value ||
       (textRetry.value &&
+        !queuePaused.value &&
         foregroundChat.value &&
         !masked.value &&
         seconds.value > 0 &&
@@ -132,10 +136,15 @@ export function useRoom(invite: string, takeSecret: () => string) {
   let pending = "";
   let deadline = 0;
   let limit = 0;
+  let queueUntil = Infinity;
+  let queueWall = Infinity;
+  let requestAfter = 0;
   let checkingTimer = 0;
   let noticeTimer = 0;
   let clock = 0;
   let activeEpoch = 0;
+  let textClock = 0;
+  let textOrder = false;
   let pendingTexts = false;
   let paired = false;
   let secret = takeSecret();
@@ -146,6 +155,10 @@ export function useRoom(invite: string, takeSecret: () => string) {
     post,
     available: () => valid() && !transfer.value,
     update(state, id, ms, striped) {
+      if (state === "requesting") {
+        requestAfter = performance.now() + directPromptMs;
+        directWait.value = directPromptMs / 1000;
+      }
       dual.value = !!striped;
       route.value = state;
       directId.value = state === "direct" ? id : "";
@@ -220,6 +233,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
   }
   function tick() {
     const now = performance.now();
+    directWait.value = Math.max(0, Math.ceil((requestAfter - now) / 1000));
+    if (now >= queueUntil || Date.now() >= queueWall) queuePaused.value = true;
     const prior = seconds.value;
     seconds.value = Math.max(0, Math.ceil((deadline - now) / 1000));
     grace.value = Math.max(0, Math.ceil((limit - now) / 1000));
@@ -247,10 +262,17 @@ export function useRoom(invite: string, takeSecret: () => string) {
   }
   function sendText(text: string) {
     const now = performance.now();
+    if (now >= queueUntil || Date.now() >= queueWall) tick();
     if (dead || document.hidden || !canText.value || now >= deadline)
       return false;
+    const id = encode(random(16));
+    if (!textRecord(text, id, textOrder ? textClock + 1 : undefined)) {
+      warn("tooLong");
+      return false;
+    }
     append({
-      id: encode(random(16)),
+      id,
+      order: ++textClock,
       mine: true,
       text,
       bytes: bytes(text),
@@ -270,9 +292,9 @@ export function useRoom(invite: string, takeSecret: () => string) {
     transfer.value = undefined;
     for (const item of entries.value) interrupted(item, textRetry.value);
   }
-  function append(entry: Entry) {
+  function append(entry: Entry, index = entries.value.length) {
     // Keep retained files accessible for release. Bound small files as well as bytes.
-    entries.value.push(entry);
+    entries.value.splice(index, 0, entry);
     let total = entries.value.reduce((n, item) => n + (item.bytes ?? 0), 0);
     while (entries.value.length > 500 || total > 2 * MiB) {
       const i = entries.value.findIndex(
@@ -304,6 +326,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
       case "CONSUMED":
         return peer.consumed(e.id);
       case "ENDED":
+        if (e.reason === "gone" && paired) return finish("resumeGone", true);
         return finish(e.reason, true);
       case "ERROR":
         return warn(e.message);
@@ -324,6 +347,7 @@ export function useRoom(invite: string, takeSecret: () => string) {
           for (const item of entries.value) interrupted(item, false);
         }
         textRetry.value = e.textRetry;
+        textOrder = e.textOrder;
         if (waitingForWorker) {
           waitingForWorker = false;
           performance.measure("pianyu:worker-response", { start: clickedAt });
@@ -335,18 +359,39 @@ export function useRoom(invite: string, takeSecret: () => string) {
         }
         if (e.remainingMs > 0)
           deadline = Math.min(deadline || Infinity, now + e.remainingMs);
-        limit = e.graceMs ? Math.min(deadline || Infinity, now + e.graceMs) : 0;
+        limit =
+          e.phase === "offline" && e.graceMs
+            ? Math.min(deadline || Infinity, now + e.graceMs)
+            : 0;
         if (e.phase === "offline") {
+          // Only the relay knows exactly when the seat expired. Stop accepting
+          // new texts locally, but keep trying until a definitive reply or TTL.
+          if (activeEpoch) {
+            const remaining = e.graceMs ?? 300_000;
+            queueUntil = Math.min(queueUntil, now + remaining);
+            queueWall = Math.min(queueWall, Date.now() + remaining);
+          }
           invalidate();
           clearTimeout(checkingTimer);
         }
+        if (e.phase === "active") {
+          queueUntil = queueWall = Infinity;
+          queuePaused.value = false;
+        }
         if (e.phase === "active" && activeEpoch !== e.epoch) {
-          if (activeEpoch)
-            append({
-              id: "epoch-" + e.epoch,
-              mine: false,
-              divider: "restored",
-            });
+          if (activeEpoch) {
+            const queued = entries.value.findIndex(
+              (item) => item.delivery && !item.delivery.attempted,
+            );
+            append(
+              {
+                id: "epoch-" + e.epoch,
+                mine: false,
+                divider: "restored",
+              },
+              queued < 0 ? entries.value.length : queued,
+            );
+          }
           activeEpoch = e.epoch;
         }
         phase.value = e.phase;
@@ -372,12 +417,18 @@ export function useRoom(invite: string, takeSecret: () => string) {
         }
         break;
       case "TEXT": {
-        append({
-          id: e.id,
-          mine: false,
-          text: e.text,
-          bytes: bytes(e.text),
-        });
+        const order = e.order ?? textClock + 1;
+        textClock = Math.max(textClock, order);
+        append(
+          {
+            id: e.id,
+            mine: false,
+            text: e.text,
+            order,
+            bytes: bytes(e.text),
+          },
+          incomingIndex(entries.value, order, !invite),
+        );
         break;
       }
       case "SENT":
@@ -558,6 +609,8 @@ export function useRoom(invite: string, takeSecret: () => string) {
   onUnmounted(() => finish());
   return {
     peer,
+    directWait,
+    queuePaused,
     route,
     directId,
     rtt,

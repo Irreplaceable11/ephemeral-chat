@@ -1,4 +1,5 @@
 import type { Request, RoomEvent, Phase } from "../shared";
+import { directPromptMs } from "../shared.ts";
 import { init, Protocol } from "./protocol";
 import {
   check,
@@ -75,7 +76,7 @@ function signal(s: Signal, out: boolean) {
     if (out) {
       if (requested) return;
       requested = id;
-      requestUntil = now() + 30000;
+      requestUntil = now() + directPromptMs;
       if (role === "A") offered = "";
     } else {
       if (requested && role === "A") return;
@@ -89,7 +90,7 @@ function signal(s: Signal, out: boolean) {
       }
       if (role === "B") requested = "";
       offered = id;
-      offerUntil = now() + 30000;
+      offerUntil = now() + directPromptMs;
       promptAfter = offerUntil;
     }
   } else if (p2p === "accept") {
@@ -186,6 +187,7 @@ const receipts = new Set<string>();
 // its 500-entry conversation, and every retry uses the original ID.
 const received = new Set<string>();
 let textRetry = false;
+let textOrder = false;
 const transfer = new Transfer(
   send,
   emit,
@@ -241,6 +243,7 @@ function status(value: Phase, until = Infinity) {
     type: "STATUS",
     phase,
     textRetry,
+    textOrder,
     remainingMs: Number.isFinite(deadline) ? Math.max(0, deadline - now()) : 0,
     graceMs: Number.isFinite(until)
       ? Math.max(0, Math.min(until, deadline) - now())
@@ -365,7 +368,13 @@ function incoming(frame: Uint8Array) {
     const id = obj.id as string;
     decode(id, 16);
     if (data[0] === 3) {
-      fields(obj, "id text");
+      fields(obj, textOrder ? "id text order" : "id text");
+      const order = obj.order;
+      // parse() already restricts numeric fields to non-negative safe integers.
+      check(
+        !textOrder ||
+          (typeof order === "number" && order > 0 && order <= 0xffffffff),
+      );
       check(
         typeof obj.text === "string" &&
           obj.text.trim() &&
@@ -375,7 +384,12 @@ function incoming(frame: Uint8Array) {
         if (received.size >= 500)
           received.delete(received.values().next().value!);
         received.add(id);
-        emit({ type: "TEXT", id, text: obj.text });
+        emit({
+          type: "TEXT",
+          id,
+          text: obj.text,
+          order: typeof order === "number" ? order : undefined,
+        });
       }
       // The original acknowledgement may have been lost on the previous link.
       send(record(4, { id }));
@@ -455,7 +469,7 @@ function control(raw: string) {
   }
   fields(
     c,
-    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken direct textRetry",
+    "type role state peerOnline roomId serverNow expiresAt epoch probeId graceEndsAt resumeToken direct textRetry textOrder",
   );
   decode(c.roomId, 16);
   check(!roomId || c.roomId === roomId);
@@ -519,6 +533,7 @@ function control(raw: string) {
     invite = "";
     epoch = c.epoch;
     textRetry = c.textRetry === true;
+    textOrder = textRetry && c.textOrder === true;
     if (capability && c.direct === true) {
       allowed = true;
       emit({ type: "CAPABILITY", config: capability, host: role === "A" });
@@ -555,9 +570,16 @@ function openSocket() {
   const ws = new WebSocket(
     url,
     capability
-      ? ["room-p2p-v3", "room-limits-v2", "room-p2p-v2", "room-limits-v1"]
+      ? [
+          "room-p2p-v4",
+          "room-limits-v3",
+          "room-p2p-v3",
+          "room-limits-v2",
+          "room-p2p-v2",
+          "room-limits-v1",
+        ]
       : liveLimits
-        ? ["room-limits-v2", "room-limits-v1"]
+        ? ["room-limits-v3", "room-limits-v2", "room-limits-v1"]
         : [],
   );
   ws.binaryType = "arraybuffer";
@@ -802,7 +824,9 @@ function command(cmd: Request) {
   if (cmd.type === "SEND_TEXT") {
     const { id, until } = cmd;
     decode(id, 16);
-    const data = typeof cmd.text === "string" && textRecord(cmd.text, id);
+    const data =
+      typeof cmd.text === "string" &&
+      textRecord(cmd.text, id, textOrder ? cmd.order : undefined);
     if (!data || receipts.size >= 500 || Date.now() >= until) {
       emit({ type: "UNSENT", id });
       if (receipts.size >= 500) emit({ type: "ERROR", message: "queue" });

@@ -1,6 +1,6 @@
-# 片语 (Pianyu) · Ephemeral chat for two
+# Pianyu · Ephemeral chat for two
 
-[简体中文](README.zh-CN.md) · English · [Deploy a release](#deploy-a-release) · [Configuration](#relay-configuration-and-deployment) · [Changelog](CHANGELOG.md)
+[Simplified Chinese](README.zh-CN.md) · English · [Deploy a release](#deploy-a-release) · [Configuration](#relay-configuration-and-deployment) · [Changelog](CHANGELOG.md)
 
 Pianyu lets two people exchange end-to-end encrypted messages, images, and files in a browser without creating accounts. The Vue 3 client runs the Rust/WASM encryption code in a Web Worker. The Rust relay keeps room state in process memory. Restarting the relay ends all existing rooms.
 
@@ -52,9 +52,9 @@ npm run build
 npm run preview
 ```
 
-1. Open [http://localhost:5173](http://localhost:5173). Select **创建临时聊天** (Create chat), then **复制链接** (Copy link).
-2. Paste the complete link into a second browser window on the same computer. Select **加入聊天** (Join chat). Once the handshake completes, send a message and look for **已送达** (Delivered) in the sender’s window.
-3. Select **结束** (End), then **结束并销毁** (End and clear). Both pages clear the session. Copies saved elsewhere remain available.
+1. Open [http://localhost:5173](http://localhost:5173). Select **Start a private chat**, then **Copy link**.
+2. Paste the complete link into a second browser window on the same computer. Select **Join chat**. Once the handshake completes, send a message and look for **Delivered** in the sender’s window.
+3. Select **End**, then **End and clear**. Both pages clear the session. Copies saved elsewhere remain available.
 
 For development, run `npm run dev` in `web/` instead of building and starting the preview. Both modes use port 5173. The default invitation points to `localhost`, so scanning the QR code on a phone would direct the phone to itself. To test across devices, use an HTTPS site that both devices can reach.
 
@@ -67,7 +67,7 @@ For development, run `npm run dev` in `web/` instead of building and starting th
 | Disconnected during chat | Keep the original page open. The client checks the connection and reconnects automatically in the foreground. The relay allows up to 300 seconds after detecting a disconnect. Neither grace period extends the current deadline. |
 | Refreshing or closing the page | The browser cannot recover the session keys. After pairing, you will need a new invitation. |
 
-The `#secret=…` fragment contains the invitation key. The [client entry point](web/src/main.ts) reads it and immediately removes it from the address bar. Copying the guest’s address bar at that point gives you an incomplete link. The [v2.2 design](docs/临时聊天设计与开发-v2.2.md) describes a manual check. The current clients exchange `CONFIRM` and `READY` automatically and use a separate secret for reconnection.
+The `#secret=…` fragment contains the invitation key. The [client entry point](web/src/main.ts) reads it and immediately removes it from the address bar. Copying the guest’s address bar at that point gives you an incomplete link. The [v2.2 design](docs/%E4%B8%B4%E6%97%B6%E8%81%8A%E5%A4%A9%E8%AE%BE%E8%AE%A1%E4%B8%8E%E5%BC%80%E5%8F%91-v2.2.md) (in Chinese) describes a manual check. The current clients exchange `CONFIRM` and `READY` automatically and use a separate secret for reconnection.
 
 Open session details to compare the first handshake's safety code by phone or in person. End the session if the codes differ. This check is optional. Reconnecting preserves the original displayed code.
 
@@ -150,10 +150,10 @@ To roll back, restore the backup and restart. To disable both features manually,
 After an attachment is accepted, both pages request a screen wake lock while visible. Completing or canceling releases the automatic request. A manually enabled lock remains active. Keep the screen on if the browser cannot grant the request. Locking the screen or hiding the page still ends direct mode.
 
 - **Text** is limited to 8 KiB per message, measured in UTF-8 bytes. If JSON escaping exceeds the frame limit, the editor keeps the draft and asks you to split it. Press Enter to send or Shift + Enter for a new line. The page trims older entries when the history exceeds 500 entries or 2 MiB of text.
-- **Files** must be nonempty and default to a 10 MiB limit. The recipient can accept or decline each offer. Only one transfer can run at a time. The page retains up to 50 MiB of received attachments. To free space, save a file and select **释放附件** (Release attachment).
+- **Files** must be nonempty and default to a 10 MiB limit. The recipient can accept or decline each offer. Only one transfer can run at a time. The page retains up to 50 MiB of received attachments. To free space, save a file and select **Release attachment**.
 - **Images** can be still JPEG, PNG, or WebP files up to 25 MiB and 12 megapixels. The browser caps the longer side at 2048 pixels and adjusts quality and dimensions, targeting 400 KiB with a hard 2 MiB output limit by default. Large PNGs may become WebP with transparency preserved. Send originals as files within the file limit.
 
-**正在发送** (Sending) means the client is processing the message. **已发送** (Sent) means the browser’s WebSocket accepted it. The recipient’s Worker acknowledges text once it has decrypted, validated, and queued it for display. For attachments, the recipient first verifies the SHA-256 digest of the entire file. **已送达** (Delivered) confirms receipt, without implying that anyone read or saved the content.
+**Sending** means the client is processing the message. **Sent** means the browser’s WebSocket accepted it. The recipient’s Worker acknowledges text once it has decrypted, validated, and queued it for display. For attachments, the recipient first verifies the SHA-256 digest of the entire file. **Delivered** confirms receipt, without implying that anyone read or saved the content.
 
 When both clients and the relay support retries, you can keep submitting texts during a foreground disconnect. Each text has a 2-minute window starting when you press Send. After authentication, the page sends queued and unconfirmed texts in order, encrypting them again with their original message IDs. The recipient acknowledges duplicates without displaying them twice. When the window closes, **Not sent** means no attempt was made. For **Status unknown**, check with the recipient. Retries use only the original page’s in-memory history. Trimming a message, losing the page or ending the session cancels future attempts. Images and files are never resent automatically.
 

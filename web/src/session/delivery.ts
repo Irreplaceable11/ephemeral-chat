@@ -3,6 +3,22 @@ import type { Command } from "../shared";
 
 // Only the chat entry owns the text. Trimming it also cancels its next attempt.
 export const retryWindow = 120_000;
+// Merge concurrent texts by Lamport time, with the creator first on ties.
+// Files and reconnection notices do not advance the text clock.
+export function incomingIndex(
+  entries: Entry[],
+  order: number,
+  creator: boolean,
+) {
+  let index = entries.length;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const row = entries[i];
+    if (row.order === undefined) continue;
+    if (row.order < order || (row.order === order && creator)) break;
+    index = i;
+  }
+  return index;
+}
 export type Delivery = {
   until: number;
   deadline: number;
@@ -49,7 +65,13 @@ export function flushTexts(
       if (!d || item.status !== "queued" || item.text === undefined) continue;
       d.attempted = true;
       item.status = "sending";
-      post({ type: "SEND_TEXT", id: item.id, text: item.text, until: d.until });
+      post({
+        type: "SEND_TEXT",
+        id: item.id,
+        text: item.text,
+        order: item.order,
+        until: d.until,
+      });
       batch--;
     }
   }

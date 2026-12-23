@@ -48,6 +48,30 @@ async function disconnect(page) {
   });
   await page.evaluate(() => dispatchEvent(new Event("online")));
 }
+async function interruptRelay(page) {
+  await page.workers()[0].evaluate(() => {
+    const send = WebSocket.prototype.send;
+    self.restoreRelay = () => (WebSocket.prototype.send = send);
+    WebSocket.prototype.send = function () {
+      this.close();
+    };
+  });
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+  await page
+    .getByText(/文字最多等待/)
+    .first()
+    .waitFor();
+}
+async function restoreRelay(page) {
+  await page.workers()[0].evaluate(() => self.restoreRelay());
+  await page.evaluate(() => dispatchEvent(new Event("online")));
+}
+function advanceClock(ms) {
+  const before = performance.now.bind(performance);
+  const wall = Date.now;
+  performance.now = () => before() + ms;
+  Date.now = () => wall() + ms;
+}
 for (const p of [a, b]) {
   p.setDefaultTimeout(8000);
   p.on("pageerror", (e) => errors.push(e.name));
@@ -546,6 +570,10 @@ try {
   await a.getByText("已恢复加密连接", { exact: true }).nth(4).waitFor();
   assert.equal(await messageStatus(a, "旧端未确认").innerText(), "状态未知");
   assert.equal(await b.getByText("旧端未确认", { exact: true }).count(), 1);
+  await b.locator("textarea").fill("兼容旧版");
+  await click(b, "发送");
+  await visible(a, "兼容旧版");
+  await messageStatus(b, "兼容旧版").filter({ hasText: "已送达" }).waitFor();
   console.log("PASS legacy negotiation disables automatic text retries");
   await click(a, "结束");
   await click(a, "结束并销毁");
@@ -582,6 +610,93 @@ try {
   for (const p of [a, b]) assert.equal(await p.locator("textarea").count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS failed resume authentication closes both sessions");
+
+  await a.goto(origin);
+  await click(a, "创建临时聊天");
+  await click(a, "显示链接");
+  await b.goto(await a.getByLabel("邀请链接").inputValue());
+  await click(b, "加入聊天");
+  await Promise.all([a, b].map((p) => p.locator("textarea").waitFor()));
+  await interruptRelay(a);
+  await b
+    .getByText(/文字最多等待/)
+    .first()
+    .waitFor();
+  for (const i of [1, 2, 3]) {
+    for (const p of [a, b]) {
+      await p.locator("textarea").fill((p === a ? "A" : "B") + i);
+      await click(p, "发送");
+    }
+  }
+  await restoreRelay(a);
+  for (const p of [a, b]) {
+    await visible(p, p === a ? "B3" : "A3");
+    assert.deepEqual(await p.locator(".bubble").allTextContents(), [
+      "A1",
+      "B1",
+      "A2",
+      "B2",
+      "A3",
+      "B3",
+    ]);
+  }
+  console.log("PASS concurrent offline texts converge in both views");
+
+  if (await button(a, "中转 · 直连").isVisible()) {
+    await click(a, "中转 · 直连");
+    await click(a, "请求直连");
+    await click(b, "保持中转");
+    await click(a, "中转 · 直连");
+    await a.getByText(/秒后可再次请求直连/).waitFor();
+    assert.ok(await button(a, "请求直连").isDisabled());
+    await a.evaluate(advanceClock, 31000);
+    await a.waitForFunction(() =>
+      [...document.querySelectorAll("button")].some(
+        (el) => el.innerText === "请求直连" && !el.disabled,
+      ),
+    );
+    await click(a, "保持中转");
+    console.log("PASS repeated direct request shows cooldown");
+  }
+
+  await interruptRelay(a);
+  await a.evaluate(advanceClock, 290000);
+  await a.evaluate(() => dispatchEvent(new Event("online")));
+  await a.waitForTimeout(500);
+  assert.ok(await a.locator("textarea").isVisible());
+  await a.evaluate(advanceClock, 18000);
+  await a.locator("textarea").waitFor({ state: "hidden" });
+  await a.getByText(/已暂停发送/).waitFor();
+  // Only the client clock advanced. The relay can still accept a resume.
+  await restoreRelay(a);
+  await a.locator("textarea").fill("恢复后可以发送");
+  await click(a, "发送");
+  await visible(b, "恢复后可以发送");
+  console.log("PASS retries do not extend local queueing past five minutes");
+  await interruptRelay(b);
+  await a
+    .getByText(/对方暂时离线/)
+    .first()
+    .waitFor();
+  await click(a, "结束");
+  await click(a, "结束并销毁");
+  await visible(a, "本机已清理");
+  await restoreRelay(b);
+  await visible(b, "原会话已结束，请重新创建邀请");
+  console.log("PASS a lost paired room is distinct from an expired invite");
+
+  await a.goto(origin);
+  await click(a, "创建临时聊天");
+  await button(a, "显示链接").waitFor();
+  await a.reload();
+  await a
+    .getByText(/重新创建邀请/)
+    .first()
+    .waitFor();
+  await button(a, "创建临时聊天").waitFor();
+  assert.equal(await a.locator(".bubble").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("PASS reload explains how to start over without retaining chat");
 } catch (error) {
   console.error(
     errors,

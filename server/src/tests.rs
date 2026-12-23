@@ -389,15 +389,17 @@ impl Fixture {
         Self { app, tx, info }
     }
     async fn attach(&self, request: Request) -> Result<Client, &'static str> {
-        self.attach_with_retry(request, false).await
+        self.attach_with_text(request, false, false).await
     }
-    async fn attach_with_retry(
+    async fn attach_with_text(
         &self,
         request: Request,
         text_retry: bool,
+        text_order: bool,
     ) -> Result<Client, &'static str> {
         let (mut link, output) = Link::new();
         link.text_retry = text_retry;
+        link.text_order = text_order;
         // Exercise both a legacy creator and a guest supporting live updates.
         link.live_limits = matches!(request, Request::Join { .. });
         let id = link.id;
@@ -595,13 +597,14 @@ async fn slow_peer_disconnects_and_grace_expires() {
 
 #[tokio::test(start_paused = true)]
 async fn retry_requires_both_peers_and_heartbeat_tolerates_a_short_pause() {
-    for supported in [false, true] {
+    for (supported, ordered) in [(false, false), (true, false), (true, true)] {
         let f = Fixture::new().await;
         let mut a = f
-            .attach_with_retry(
+            .attach_with_text(
                 Request::Bind {
                     creator_ticket: f.field("creatorTicket"),
                 },
+                true,
                 true,
             )
             .await
@@ -609,20 +612,20 @@ async fn retry_requires_both_peers_and_heartbeat_tolerates_a_short_pause() {
         let bound = a.event("BOUND").await;
         advance(Duration::from_secs(9)).await;
         let mut b = f
-            .attach_with_retry(
+            .attach_with_text(
                 Request::Join {
                     invite: f.field("invite"),
                     join_proof: URL.encode([7; 32]),
                 },
                 supported,
+                ordered,
             )
             .await
             .unwrap();
         for client in [&mut a, &mut b] {
-            assert_eq!(
-                client.event("PAIRED").await.get("textRetry"),
-                supported.then_some(&json!(true))
-            );
+            let paired = client.event("PAIRED").await;
+            assert_eq!(paired.get("textRetry"), supported.then_some(&json!(true)));
+            assert_eq!(paired.get("textOrder"), ordered.then_some(&json!(true)));
         }
         advance(Duration::from_secs(1)).await;
         let ping = a.event("PING").await;

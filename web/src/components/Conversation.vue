@@ -16,7 +16,6 @@ import {
   Zap,
 } from "lucide-vue-next";
 import { bytes, type Entry, type useRoom } from "../session/useRoom";
-import { textRecord } from "../worker/wire";
 import { decode, encodeImage, MiB } from "../session/images";
 import type { Kind } from "../shared";
 import Sheet from "./Sheet.vue";
@@ -29,6 +28,7 @@ const {
   peer,
   route,
   directId,
+  directWait,
   held,
   rtt,
   dual,
@@ -111,7 +111,7 @@ function restore() {
 }
 defineExpose({ restore });
 watch(
-  () => entries.value.at(-1)?.id,
+  () => [entries.value.length, entries.value.at(-1)?.id],
   () => {
     if (anchor) unseen.value++;
     void nextTick(restore);
@@ -126,7 +126,6 @@ function resize() {
 }
 function send() {
   if (!canText.value || composing || !draft.value.trim()) return;
-  if (!textRecord(draft.value)) return warn("tooLong");
   if (!sendText(draft.value)) return;
   draft.value = "";
   void nextTick(resize);
@@ -646,6 +645,9 @@ onUnmounted(() => {
       @close="closePrompt"
     >
       <p>{{ $t("directHint") }}</p>
+      <p v-if="route !== 'incoming' && directWait">
+        {{ $t("directWait", { seconds: directWait }) }}
+      </p>
       <p v-if="config?.stun.length" class="stun-notice">
         {{ $t("stunDisclosure") }}
         <bdi>{{ config.stun.map((url) => url.slice(5)).join(" · ") }}</bdi>
@@ -654,6 +656,7 @@ onUnmounted(() => {
         <button @click="closePrompt">{{ $t("keepRelay") }}</button>
         <button
           class="primary"
+          :disabled="route !== 'incoming' && directWait > 0"
           @click="route === 'incoming' ? peer.accept() : peer.request()"
         >
           {{ $t(route === "incoming" ? "allowDirect" : "askDirect") }}

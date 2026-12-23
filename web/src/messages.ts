@@ -33,8 +33,8 @@ export const zh = {
   encrypted: "端到端加密",
   chatDuration: "会话有效期 30 分钟",
   inviteDuration: "邀请有效期 30 分钟",
-  usedInvite: "邀请已失效。刷新或关闭网页将丢失会话。",
-  singleUse: "邀请仅可使用一次。刷新或关闭网页将丢失会话。",
+  usedInvite: "邀请已失效。",
+  singleUse: "邀请仅可使用一次。",
   dropHint: "可拖放文件或粘贴图片。",
   limits: "压缩后图片上限 {imageMiB} MiB，文件上限 {fileMiB} MiB。",
   wake: "保持屏幕常亮",
@@ -59,7 +59,8 @@ export const zh = {
   scan: "面对面扫码加入",
   inviteQr: "邀请二维码",
   qrHint: "只让受邀人扫码，二维码包含完整邀请链接。",
-  refreshHint: "关闭或刷新本页将丢失会话。",
+  refreshHint: "关闭、刷新或系统回收本页后，原会话无法恢复。请重新创建邀请。",
+  reloadHint: "如果刚才正在聊天，原会话已无法恢复。请重新创建邀请。",
   stepShare: "01　分享邀请",
   stepShareHint:
     "创建后 30 分钟内，请将链接私下发给一位朋友。链接只能使用一次。",
@@ -107,6 +108,7 @@ export const zh = {
   directIce: "未找到可用的直连路径，已保留中转。",
   directChannel: "直连数据通道未就绪，已保留中转。",
   askDirect: "请求直连",
+  directWait: "{seconds} 秒后可再次请求直连。等待期间仍可使用中转。",
   allowDirect: "同意直连",
   stopDirect: "关闭直连",
   fallback:
@@ -178,6 +180,8 @@ export const zh = {
   queued: "等待发送",
   notSent: "未发送",
   queueHint: "文字最多等待 2 分钟，重连后自动发送",
+  queuePaused: "连接中断已达重连时限，已暂停发送。正在确认会话是否仍可恢复。",
+  resumeGone: "原会话已结束，请重新创建邀请",
   sent: "已发送",
   unknown: "状态未知",
   restored: "已恢复加密连接",
@@ -236,10 +240,8 @@ export const en: Record<MessageKey, string> = {
   encrypted: "End-to-end encrypted",
   chatDuration: "Chat lasts 30 minutes",
   inviteDuration: "Invite expires in 30 minutes",
-  usedInvite:
-    "The invite has expired. Refreshing or closing this page ends your chat.",
-  singleUse:
-    "This invite works once. Refreshing or closing this page ends your session.",
+  usedInvite: "The invite has expired.",
+  singleUse: "This invite works once.",
   dropHint: "Drag and drop files or paste images.",
   limits: "Compressed images up to {imageMiB} MiB. Files up to {fileMiB} MiB.",
   wake: "Keep screen awake",
@@ -269,7 +271,10 @@ export const en: Record<MessageKey, string> = {
   inviteQr: "Invite QR code",
   qrHint:
     "Only let the invited person scan this code. It contains the full invite link.",
-  refreshHint: "Closing or refreshing this page ends your session.",
+  refreshHint:
+    "If you close or reload this page, or your device discards it, the chat cannot be restored. Create a new invite to start again.",
+  reloadHint:
+    "If you were chatting, your previous chat cannot be restored. Create a new invite to start again.",
   stepShare: "01  Share an invite",
   stepShareHint:
     "Send the link privately to one friend within 30 minutes. It only works once.",
@@ -321,6 +326,8 @@ export const en: Record<MessageKey, string> = {
   directChannel:
     "The direct data channel did not open. Relay is still available.",
   askDirect: "Request P2P",
+  directWait:
+    "You can request P2P again in {seconds} seconds. The relay is still available.",
   allowDirect: "Allow P2P",
   stopDirect: "Stop P2P",
   fallback:
@@ -398,6 +405,9 @@ export const en: Record<MessageKey, string> = {
   queued: "Waiting to send",
   notSent: "Not sent",
   queueHint: "Texts wait up to 2 minutes and send on reconnect.",
+  queuePaused:
+    "Sending is paused after a long interruption. Checking whether this chat can still reconnect.",
+  resumeGone: "This chat has ended. Create a new invite to start again.",
   sent: "Sent",
   unknown: "Status unknown",
   restored: "Encrypted connection restored",
