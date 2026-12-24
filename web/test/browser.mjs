@@ -328,10 +328,40 @@ try {
   await click(a, "发送");
   await messageStatus(a, "后台消息").filter({ hasText: "已送达" }).waitFor();
   assert.equal(await b.getByText("后台消息", { exact: true }).count(), 0);
-  await b.evaluate(() =>
-    dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })),
-  );
+  // T29. Hold the foreground probe so the covered state is observable.
+  const coveredWorker = b.workers()[0];
+  await coveredWorker.evaluate(() => {
+    const send = WebSocket.prototype.send;
+    self.probeCount = 0;
+    WebSocket.prototype.send = function (data) {
+      if (typeof data !== "string" || JSON.parse(data).type !== "PING")
+        return send.call(this, data);
+      self.probeCount++;
+      self.releaseProbe = () => {
+        WebSocket.prototype.send = send;
+        send.call(this, data);
+      };
+    };
+  });
+  await b.evaluate(async () => {
+    for (let i = 0; i < 3; i++) {
+      dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+      document.dispatchEvent(new Event("visibilitychange"));
+      dispatchEvent(new Event("online"));
+      await new Promise(requestAnimationFrame);
+    }
+  });
+  for (let i = 0; i < 40; i++) {
+    if (await coveredWorker.evaluate(() => self.probeCount)) break;
+    await b.waitForTimeout(25);
+  }
+  assert.equal(await coveredWorker.evaluate(() => self.probeCount), 1);
+  assert.equal(await b.getByText("后台消息", { exact: true }).count(), 0);
+  assert.equal(await b.locator("textarea").isVisible(), false);
+  await coveredWorker.evaluate(() => self.releaseProbe());
   await visible(b, "后台消息");
+  assert.equal(b.workers()[0], coveredWorker);
+  assert.equal(await b.getByText("已恢复加密连接", { exact: true }).count(), 0);
   console.log(
     "PASS sent before receipt, delivered while covered, plaintext only after resume",
   );
@@ -611,6 +641,47 @@ try {
   assert.deepEqual(errors, []);
   console.log("PASS failed resume authentication closes both sessions");
 
+  // T35. Drop the first successful resume response before the Worker sees it.
+  await a.goto(origin);
+  await click(a, "创建临时聊天");
+  await click(a, "显示链接");
+  await b.goto(await a.getByLabel("邀请链接").inputValue());
+  await click(b, "加入聊天");
+  await Promise.all([a, b].map((p) => p.locator("textarea").waitFor()));
+  await b.workers()[0].evaluate(() => {
+    const Original = WebSocket;
+    // The current connection is an Original, only retries use the subclass.
+    const send = Original.prototype.send;
+    Original.prototype.send = function () {
+      Original.prototype.send = send;
+      this.close();
+    };
+    self.WebSocket = class extends Original {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("message", (event) => {
+          if (
+            typeof event.data !== "string" ||
+            JSON.parse(event.data).type !== "RESUMED"
+          )
+            return;
+          self.WebSocket = Original;
+          event.stopImmediatePropagation();
+          // The connection was lost here. Discard its queued PAIRED as well.
+          this.onmessage = null;
+          this.close();
+        });
+      }
+    };
+  });
+  await b.evaluate(() => dispatchEvent(new Event("online")));
+  await visible(b, "原会话已结束，请重新创建邀请");
+  assert.equal(await b.locator("textarea").count(), 0);
+  await click(a, "结束");
+  await click(a, "结束并销毁");
+  await visible(a, "本机已清理");
+  console.log("PASS a lost RESUMED response ends the stale session");
+
   await a.goto(origin);
   await click(a, "创建临时聊天");
   await click(a, "显示链接");
@@ -654,7 +725,10 @@ try {
   });
   const switched = Date.now();
   await a.evaluate(() => dispatchEvent(new Event("online")));
-  await a.getByText(/文字最多等待/).first().waitFor();
+  await a
+    .getByText(/文字最多等待/)
+    .first()
+    .waitFor();
   const queued = "换网期间发送";
   await a.locator("textarea").fill(queued);
   await click(a, "发送");
@@ -723,6 +797,19 @@ try {
   assert.equal(await a.locator(".bubble").count(), 0);
   assert.deepEqual(errors, []);
   console.log("PASS reload explains how to start over without retaining chat");
+  // T18. A missing module must stop creation, including after preloading.
+  const roomsBefore = calls.filter((path) => path === "/v1/rooms").length;
+  await context.route(wasm, (route) => route.abort());
+  await a.goto(origin);
+  await click(a, "创建临时聊天");
+  await visible(a, "浏览器不支持此加密方式");
+  assert.equal(
+    calls.filter((path) => path === "/v1/rooms").length,
+    roomsBefore,
+  );
+  assert.equal(await a.locator("textarea").count(), 0);
+  assert.deepEqual(errors, []);
+  console.log("PASS unavailable WASM prevents room creation");
 } catch (error) {
   console.error(
     errors,

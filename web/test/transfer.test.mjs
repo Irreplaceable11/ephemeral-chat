@@ -227,6 +227,33 @@ test("T06 / T15 cancellation drains in-flight chunks and rejects invalid FIN", (
     assert.ok(!b.events.some((e) => e.type === "ATTACHMENT"));
   }
 });
+test("T06 clearing at 90% or before FIN wipes retained chunks", () => {
+  for (const received of [9, 10]) {
+    const b = endpoint();
+    const size = 10 * 32768;
+    b.transfer.receive(record(10, { ...base, size, chunks: 10 }));
+    b.transfer.decide(base.id, true);
+    const chunk = new Uint8Array(21 + 32768);
+    chunk[0] = 13;
+    chunk.fill(73, 21);
+    for (let i = 0; i < received; i++) {
+      new DataView(chunk.buffer).setUint32(17, i);
+      b.transfer.receive(chunk);
+    }
+    // Retain our own references so dropping the job alone cannot pass.
+    const parts = b.transfer.job.parts.slice();
+    assert.equal(parts.length, received);
+    assert.ok(parts.every((part) => part.every((v) => v === 73)));
+    b.output.length = 0;
+    b.transfer.clear();
+    b.transfer.tick();
+    assert.ok(parts.every((part) => part.every((v) => v === 0)));
+    assert.equal(b.transfer.busy, false);
+    assert.equal(b.output.length, 0);
+    assert.equal(b.events.at(-1).type, "CANCELLED");
+    assert.ok(!b.events.some((e) => e.type === "ATTACHMENT"));
+  }
+});
 test("T15 simultaneous offers resolve to one transfer", () => {
   const a = endpoint(),
     b = endpoint();

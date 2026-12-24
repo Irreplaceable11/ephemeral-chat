@@ -8,3 +8,4 @@ web/test-results/
 *.log
 relay.env
 /.env
+.understanding/

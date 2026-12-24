@@ -9,7 +9,7 @@ Start a chat on your computer and scan a QR code with your phone. Or send someon
   <img src="docs/screenshots/mobile-en.png" width="25%" alt="The same chat on a phone in dark mode, with the route ready to download">
 </p>
 
-> **For testing only. Use non-sensitive data.** Messages and attachments are end-to-end encrypted. The protocol has yet to undergo independent security review. Anyone with the full invitation can join first. Share it privately and [compare safety codes](SECURITY.md#before-you-chat) by phone if needed.
+> **Share invitations privately.** Anyone with the full link or QR code can join first. To check who joined, [compare safety codes](SECURITY.md#before-you-chat) by phone. Messages and attachments are end-to-end encrypted. The protocol has not undergone an independent security review.
 
 ## When to use Pianyu
 

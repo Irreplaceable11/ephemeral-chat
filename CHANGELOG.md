@@ -9,14 +9,14 @@
 - 新增 Linux amd64 和 arm64 预构建镜像。下载本页的 `compose.yaml`，在同一目录的 `.env` 写入 `DOMAIN=你的域名`，然后运行 `docker compose up -d`。域名应直指主机，TCP 80、443 需可用且公网可达。Caddy 自动申请 HTTPS 证书，P2P 和 STUN 默认关闭。
 - 无需 Docker 的 Linux 独立部署包支持 amd64（x86_64）和 arm64（aarch64），均附 Nginx 示例。下载对应架构的一个压缩包和最新的 `SHA256SUMS`，在空目录中运行 `sha256sum --ignore-missing -c SHA256SUMS`。重启中转会结束所有会话。详见[部署与回滚指南](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/docs/guide.zh-CN.md#使用-release-部署)。
 - 改进换网重连、双方离线时的文字排序和超时提示。中转会按需探测旧连接，减少旧连接占位导致的等待。
-- 增加中英文截图和[安全说明](https://github.com/Irreplaceable11/ephemeral-chat/blob/v0.6.0/SECURITY.md)。协议尚未经过独立安全评审，仅供测试。
+- 增加中英文截图和[安全说明](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/SECURITY.md)。协议尚未经过独立安全评审。
 
 ### English
 
 - Prebuilt images are available for Linux amd64 and arm64. Download the attached `compose.yaml`, set `DOMAIN=your-hostname` in a sibling `.env` file and run `docker compose up -d`. Point DNS directly to the host and make TCP 80 and 443 available and publicly reachable. Caddy manages HTTPS. P2P and STUN default to off.
 - Standalone Linux packages include an Nginx example for both amd64 (x86_64) and arm64 (aarch64). Download one matching archive and the updated `SHA256SUMS` into an empty directory and run `sha256sum --ignore-missing -c SHA256SUMS`. Restarting the relay ends all chats. See the [deployment and rollback guide](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/docs/guide.md#deploy-a-release).
 - The relay now probes stale connections on demand during network changes. Clients handle simultaneous offline messages and retry timeouts more consistently.
-- Added bilingual screenshots and [security notes](https://github.com/Irreplaceable11/ephemeral-chat/blob/v0.6.0/SECURITY.md). For testing only, pending independent protocol review.
+- Added bilingual screenshots and [security notes](https://github.com/Irreplaceable11/ephemeral-chat/blob/main/SECURITY.md). The protocol has not undergone an independent security review.
 
 ## v0.5.0
 
@@ -170,7 +170,7 @@ Keep your configuration and review `FRONTEND_ORIGIN` and bandwidth overrides. In
 
 - **双方均需升级。** 新旧客户端无法互通。请双方刷新页面加载新版，再重新创建房间。
 
-> **仅供测试。** 该混合协议尚未经过独立安全审计。
+> 该混合协议尚未经过独立安全审计。
 
 ---
 
@@ -190,7 +190,7 @@ Keep your configuration and review `FRONTEND_ORIGIN` and bandwidth overrides. In
 
 - **Both peers must upgrade.** Older clients cannot communicate with this version. Both peers should reload the page to get the updated client, then start a new room.
 
-> **For testing only.** This hybrid protocol has not undergone an independent security audit.
+> This hybrid protocol has not undergone an independent security audit.
 
 [完整变更 / Full changelog](https://github.com/Irreplaceable11/ephemeral-chat/compare/v0.1.1...v0.2.0)
 

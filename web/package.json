@@ -12,6 +12,7 @@
     "preview:bench": "vite preview --outDir dist-bench",
     "test": "node --experimental-strip-types --test test/*.test.mjs",
     "e2e": "node test/browser.mjs",
+    "test:cleanup": "node test/cleanup.mjs",
     "test:stripe": "node test/p2p-stripe.mjs"
   },
   "dependencies": {

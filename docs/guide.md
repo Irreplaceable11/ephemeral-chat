@@ -4,7 +4,7 @@
 
 Pianyu lets two people exchange end-to-end encrypted messages, images, and files in a browser without creating accounts. The Vue 3 client runs the Rust/WASM encryption code in a Web Worker. The Rust relay keeps room state in process memory. Restarting the relay ends all existing rooms.
 
-> **For testing only.** The protocol has not undergone an independent security review. Anyone with the complete invitation can join first. The app cannot verify who joined. Share the link or QR code privately and use test data.
+> **Invitations and identity.** Share the link or QR code privately. Anyone with the full invitation can join first. The app cannot verify who joined. You can [compare safety codes](../SECURITY.md#before-you-chat) over a familiar phone number. The protocol has not undergone an independent security review.
 
 Pianyu uses **hybrid post-quantum encryption**. Clients combine X25519 with the post-quantum key encapsulation mechanism ML-KEM-768 to derive keys during session setup, reconnection and ratchet key changes. AES-256-GCM encrypts messages and attachments. Both peers need the updated client. Older clients cannot join. See the [protocol details](../crypto/README.md).
 
@@ -108,7 +108,7 @@ npm run preview
 
 1. Open [http://localhost:5173](http://localhost:5173). Select **Start a private chat**, then **Copy link**.
 2. Paste the complete link into a second browser window on the same computer. Select **Join chat**. Once the handshake completes, send a message and look for **Delivered** in the sender’s window.
-3. Select **End**, then **End and clear**. Both pages clear the session. Copies saved elsewhere remain available.
+3. Select **End**, then **End and clear**. Keep both devices online and check that both pages leave the chat. While offline, you can only confirm local cleanup. Copies saved elsewhere remain available.
 
 For development, run `npm run dev` in `web/` instead of building and starting the preview. Both modes use port 5173. The default invitation points to `localhost`, so scanning the QR code on a phone would direct the phone to itself. To test across devices, use an HTTPS site that both devices can reach.
 
@@ -399,4 +399,4 @@ CI runs checks and audits Rust and production npm dependencies on pushes, pull r
 
 The relay sees source addresses, connection timing, traffic direction, frame counts and lengths. Clients pad text records to 256-byte boundaries up to the frame limit before encryption. Approximate lengths remain visible. A compromised page or device can expose plaintext. Physical erasure of browser and JavaScript memory copies cannot be guaranteed. The app cannot prevent screenshots, copying, or downloads, and it does not scan attachments for malware. See the [protocol and memory notes](../crypto/README.md) (in Chinese).
 
-Before public release, complete an independent cryptographic review and the full T01–T37 acceptance suite. Test reconnection on real phones after screen locks, app switches, network changes, and background eviction. Check input methods, photo orientation and transparency, 25 MiB transfers, and peak memory use. On the target deployment, verify proxy behavior and log redaction, then measure concurrency, bandwidth, queue sizes, P95 text latency, and room cleanup time.
+Independent cryptographic review and full T01–T37 acceptance are still pending. Test real phones after screen locks, app switches, network changes and background eviction. Check input methods, photo orientation and transparency, transfers at the configured size limit and peak memory use. On the target deployment, verify proxy behavior and log redaction, then measure concurrency, bandwidth, queue sizes, P95 text latency and room cleanup time.

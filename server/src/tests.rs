@@ -10,6 +10,8 @@ use tokio_tungstenite::{
     tungstenite::{Message as Wire, client::IntoClientRequest},
 };
 
+mod cleanup;
+
 type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
 async fn receive(ws: &mut Socket, name: &str) -> Value {
     let message = ws.next().await.unwrap().unwrap();
@@ -520,6 +522,30 @@ async fn bad_proofs_and_join_race() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn invalid_join_requests_preserve_the_invitation() {
+    let f = Arc::new(Fixture::new().await);
+    let _creator = f.bind().await;
+    let missing = json!({"type":"JOIN", "invite": f.field("invite")});
+    assert!(Request::parse(&missing.to_string()).is_none());
+    let mut attempts = Vec::new();
+    for _ in 0..20 {
+        let room = f.clone();
+        attempts.push(tokio::spawn(async move { room.join(1).await }));
+    }
+    let mut limited = 0;
+    for attempt in attempts {
+        match attempt.await.unwrap().err() {
+            Some("GONE") => (),
+            Some("LIMIT") => limited += 1,
+            _ => panic!("unexpected join result"),
+        }
+    }
+    assert_eq!(limited, 8);
+    assert_eq!(f.invite_status().await, StatusCode::OK);
+    assert!(f.join(7).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
 async fn both_offline_rotate_once_and_reject_stale_traffic() {
     let f = Fixture::new().await;
     let mut a = f.bind().await;
@@ -644,6 +670,67 @@ async fn waiting_grace_busy_join_and_heartbeat_timeout() {
     let mut a2 = f.resume(&bound).await.unwrap();
     assert_eq!(a2.event("RESUMED").await["expiresAt"], bound["expiresAt"]);
     assert!(f.join(7).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
+async fn resume_grace_boundaries_for_waiting_and_paired_rooms() {
+    // T27. Start a fresh room at each boundary so a successful resume
+    // cannot rotate the token or reset the timer for the next case.
+    for (paired, grace_ms) in [(false, 180_000), (true, 300_000)] {
+        for elapsed in [grace_ms - 1, grace_ms, grace_ms + 1] {
+            let f = Fixture::new().await;
+            let mut a = f.bind().await;
+            let bound = a.event("BOUND").await;
+            if paired {
+                let mut b = f.join(7).await.unwrap();
+                b.event("PAIRED").await;
+                a.event("PAIRED").await;
+                f.leave(&a).await;
+                b.event("PEER_OFFLINE").await;
+                f.leave(&b).await;
+            } else {
+                f.leave(&a).await;
+                // BUSY acknowledges the disconnect without consuming the invite.
+                assert_eq!(f.join(7).await.err(), Some("BUSY"));
+            }
+            advance(Duration::from_millis(elapsed)).await;
+            let result = f.resume(&bound).await;
+            if elapsed < grace_ms {
+                let mut resumed = result.unwrap();
+                assert_eq!(resumed.event("RESUMED").await["epoch"], u64::from(paired));
+            } else {
+                assert_eq!(result.err(), Some("GONE"));
+                assert_eq!(f.invite_status().await, StatusCode::GONE);
+                assert!(f.app.registry.lock().unwrap().rooms.is_empty());
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_does_not_consume_invitation_or_start_chat_clock() {
+    // T31. The creator is offline for 90 s. The guest retries after 60 s.
+    let f = Fixture::new().await;
+    let mut a = f.bind().await;
+    let bound = a.event("BOUND").await;
+    f.leave(&a).await;
+    assert_eq!(f.join(7).await.err(), Some("BUSY"));
+    advance(Duration::from_secs(60)).await;
+    assert_eq!(f.join(7).await.err(), Some("BUSY"));
+    assert_eq!(f.invite_status().await, StatusCode::OK);
+    advance(Duration::from_secs(30)).await;
+    let mut resumed = f.resume(&bound).await.unwrap();
+    assert_eq!(
+        resumed.event("RESUMED").await["expiresAt"],
+        bound["expiresAt"]
+    );
+    let mut guest = f.join(7).await.unwrap();
+    let paired = guest.event("PAIRED").await;
+    assert_eq!(
+        paired["expiresAt"].as_u64().unwrap(),
+        bound["expiresAt"].as_u64().unwrap() + 90_000
+    );
+    assert_eq!(f.invite_status().await, StatusCode::GONE);
 }
 
 #[tokio::test(start_paused = true)]
@@ -831,23 +918,25 @@ fn strict_control_fields_and_trusted_forwarding() {
     );
     let direct = "127.0.0.2".parse().unwrap();
     assert_eq!(app.client(&h, direct), Ok(direct));
+    let mut quota = HashMap::new();
+    for (remote, allowed) in [
+        ("2001:db8::1", true),
+        ("2001:db8::2", false),
+        ("2001:db8:0:1::1", true),
+    ] {
+        let key = app.client(&h, remote.parse().unwrap()).unwrap();
+        assert_eq!(allow_ip(&mut quota, key, 1), allowed);
+    }
     assert_eq!(
         app.client(&HeaderMap::new(), direct),
         Err(StatusCode::FORBIDDEN)
     );
 }
 
-#[tokio::test(start_paused = true)]
-async fn last_three_seconds_cannot_extend_chat() {
-    let f = Fixture::new().await;
-    let mut a = f.bind().await;
-    let bound = a.event("BOUND").await;
-    let mut b = f.join(7).await.unwrap();
-    let paired = b.event("PAIRED").await;
-    a.event("PAIRED").await;
-    for _ in 0..359 {
+async fn heartbeat_intervals(f: &Fixture, a: &mut Client, b: &mut Client, count: usize) {
+    for _ in 0..count {
         advance(Duration::from_secs(5)).await;
-        for client in [&mut a, &mut b] {
+        for client in [&mut *a, &mut *b] {
             let ping = client.event("PING").await;
             let probe_id = ping["probeId"].as_str().unwrap().to_owned();
             f.tx.send(Command::Control(
@@ -859,6 +948,40 @@ async fn last_three_seconds_cannot_extend_chat() {
         }
         tokio::task::yield_now().await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn disconnection_twenty_seconds_before_expiry_cleans_up_at_ttl() {
+    let f = Fixture::new().await;
+    let mut a = f.bind().await;
+    let bound = a.event("BOUND").await;
+    let mut b = f.join(7).await.unwrap();
+    let paired = b.event("PAIRED").await;
+    a.event("PAIRED").await;
+    heartbeat_intervals(&f, &mut a, &mut b, 356).await;
+    f.leave(&a).await;
+    assert_eq!(
+        b.event("PEER_OFFLINE").await["graceEndsAt"],
+        paired["expiresAt"]
+    );
+    advance(Duration::from_millis(19_999)).await;
+    b.event("PING").await;
+    assert!(!f.tx.is_closed());
+    advance(Duration::from_millis(1)).await;
+    assert_eq!(f.resume(&bound).await.err(), Some("GONE"));
+    assert_eq!(b.event("ENDED").await["reason"], "ttl");
+    assert!(f.app.registry.lock().unwrap().rooms.is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn last_three_seconds_cannot_extend_chat() {
+    let f = Fixture::new().await;
+    let mut a = f.bind().await;
+    let bound = a.event("BOUND").await;
+    let mut b = f.join(7).await.unwrap();
+    let paired = b.event("PAIRED").await;
+    a.event("PAIRED").await;
+    heartbeat_intervals(&f, &mut a, &mut b, 359).await;
     advance(Duration::from_secs(2)).await;
     f.leave(&a).await;
     let data = b.event("PEER_OFFLINE").await;
