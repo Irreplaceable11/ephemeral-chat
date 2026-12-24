@@ -7,6 +7,10 @@ use subtle::ConstantTimeEq;
 use tokio::sync::OwnedSemaphorePermit;
 
 const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(30);
+// Allow several round trips, then accept the next backoff retry. A lone
+// duplicate RESUME must neither disconnect a client nor arm a future takeover.
+const RESUME_PROBE_WAIT: Duration = Duration::from_millis(2500);
+const RESUME_PROBE_WINDOW: Duration = Duration::from_secs(12);
 fn ping_interval(link: &Link) -> Duration {
     // Legacy clients give up after only 12 seconds of silence.
     Duration::from_secs(if link.text_retry { 10 } else { 5 })
@@ -33,6 +37,7 @@ struct Seat {
     ping: Option<Instant>,
     timeout: Option<Instant>,
     probes: VecDeque<String>,
+    resume_probe: Option<Instant>,
 }
 impl Seat {
     fn connect(&mut self, link: Link, now: Instant) {
@@ -154,6 +159,7 @@ impl Room {
         seat.grace = Some(self.expires.min(now + Duration::from_secs(delay)));
         seat.ping = None;
         seat.timeout = None;
+        seat.resume_probe = None;
         if let Some(peer) = &self.seats[1 - index].link {
             peer.current(0);
             self.send(1 - index, self.status(1 - index, "PEER_OFFLINE", now), now);
@@ -211,8 +217,22 @@ impl Room {
                     .iter()
                     .position(|s| same(&s.resume, &resume_token))
                     .ok_or("GONE")?;
-                if self.seats[i].link.is_some() {
-                    return Err("BUSY");
+                let seat = &mut self.seats[i];
+                if seat.link.is_some() {
+                    if self.epoch == 0 {
+                        return Err("BUSY");
+                    }
+                    match seat.resume_probe.map(|start| now.duration_since(start)) {
+                        Some(age) if age < RESUME_PROBE_WAIT => return Err("BUSY"),
+                        Some(age) if age <= RESUME_PROBE_WINDOW => self.leave(i, now),
+                        _ => {
+                            // Wake the regular heartbeat path immediately. Only a
+                            // subsequent authenticated retry may replace this link.
+                            seat.resume_probe = Some(now);
+                            seat.ping = Some(now);
+                            return Err("BUSY");
+                        }
+                    }
                 }
                 if self.seats[i].grace.is_none_or(|end| end <= now) {
                     return Err("GONE");
@@ -314,6 +334,7 @@ impl Room {
                         let seat = &mut self.seats[index];
                         if let Some(pos) = seat.probes.iter().position(|p| p == &probe_id) {
                             seat.probes.drain(..=pos);
+                            seat.resume_probe = None;
                             seat.timeout = Some(now + HEARTBEAT_TIMEOUT);
                         }
                     }

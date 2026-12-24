@@ -555,6 +555,78 @@ async fn both_offline_rotate_once_and_reject_stale_traffic() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn network_switch_replaces_only_an_unresponsive_link_on_retry() {
+    let f = Fixture::new().await;
+    let mut a = f.bind().await;
+    let bound = a.event("BOUND").await;
+    let mut b = f.join(7).await.unwrap();
+    let paired = b.event("PAIRED").await;
+    a.event("PAIRED").await;
+
+    assert_eq!(f.resume(&bound).await.err(), Some("BUSY"));
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(f.resume(&bound).await.err(), Some("BUSY"));
+    advance(Duration::from_secs(2)).await;
+    let mut replacement = f.resume(&bound).await.unwrap();
+    b.event("PEER_OFFLINE").await;
+    assert_eq!(b.event("PAIRED").await["epoch"], 2);
+    let resumed = replacement.event("RESUMED").await;
+    assert_eq!(resumed["expiresAt"], paired["expiresAt"]);
+    assert_eq!(replacement.event("PAIRED").await["epoch"], 2);
+    assert_eq!(f.resume(&bound).await.err(), Some("GONE"));
+    f.leave(&a).await;
+    f.binary(&a, 2, 11).await;
+    f.binary(&replacement, 2, 12).await;
+    assert!(
+        matches!(b.output.recv().await.unwrap().message, Message::Binary(bytes) if bytes.len()==12)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn network_switch_probe_preserves_a_responsive_link() {
+    let f = Fixture::new().await;
+    let mut a = f.bind().await;
+    let bound = a.event("BOUND").await;
+    let mut b = f.join(7).await.unwrap();
+    b.event("PAIRED").await;
+    a.event("PAIRED").await;
+    assert_eq!(f.resume(&bound).await.err(), Some("BUSY"));
+    let ping = tokio::time::timeout(Duration::from_millis(100), a.event("PING"))
+        .await
+        .unwrap();
+    advance(Duration::from_secs(3)).await;
+    let probe_id = ping["probeId"].as_str().unwrap().to_owned();
+    f.tx.send(Command::Control(a.id, Some(Request::Pong { probe_id })))
+        .await
+        .unwrap();
+    assert_eq!(f.resume(&bound).await.err(), Some("BUSY"));
+    f.binary(&a, 1, 12).await;
+    assert!(matches!(
+        b.output.recv().await.unwrap().message,
+        Message::Binary(_)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn network_switch_requires_two_recent_valid_requests() {
+    let f = Fixture::new().await;
+    let mut a = f.bind().await;
+    a.event("BOUND").await;
+    let mut b = f.join(7).await.unwrap();
+    let paired = b.event("PAIRED").await;
+    a.event("PAIRED").await;
+    let invalid = json!({"resumeToken": token()});
+    assert_eq!(f.resume(&invalid).await.err(), Some("GONE"));
+    advance(Duration::from_secs(3)).await;
+    assert_eq!(f.resume(&paired).await.err(), Some("BUSY"));
+    // An abandoned attempt must not let a later one skip the liveness check.
+    advance(Duration::from_secs(13)).await;
+    assert_eq!(f.resume(&paired).await.err(), Some("BUSY"));
+    advance(Duration::from_secs(3)).await;
+    assert!(f.resume(&paired).await.is_ok());
+}
+
+#[tokio::test(start_paused = true)]
 async fn waiting_grace_busy_join_and_heartbeat_timeout() {
     let f = Fixture::new().await;
     let mut a = f.bind().await;

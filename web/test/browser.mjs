@@ -642,6 +642,32 @@ try {
   }
   console.log("PASS concurrent offline texts converge in both views");
 
+  // Lose the client-side connection without delivering a FIN to the relay.
+  // Keep the old socket alive but silent, as on a Wi-Fi to cellular switch.
+  await a.workers()[0].evaluate(() => {
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function () {
+      WebSocket.prototype.send = send;
+      this.close = () => {};
+      this.dispatchEvent(new CloseEvent("close"));
+    };
+  });
+  const switched = Date.now();
+  await a.evaluate(() => dispatchEvent(new Event("online")));
+  await a.getByText(/文字最多等待/).first().waitFor();
+  const queued = "换网期间发送";
+  await a.locator("textarea").fill(queued);
+  await click(a, "发送");
+  await messageStatus(a, queued).filter({ hasText: "已送达" }).waitFor();
+  for (const p of [a, b]) {
+    assert.equal(await p.getByText(queued, { exact: true }).count(), 1);
+  }
+  console.log(
+    "PASS silent old socket, queued text delivered in",
+    Date.now() - switched,
+    "ms",
+  );
+
   if (await button(a, "中转 · 直连").isVisible()) {
     await click(a, "中转 · 直连");
     await click(a, "请求直连");
