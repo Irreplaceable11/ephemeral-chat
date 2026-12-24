@@ -24,7 +24,7 @@
 
 **1. 选择部署文件。** 优先从 [GitHub Releases](https://github.com/Irreplaceable11/ephemeral-chat/releases) 下载所选版本的 `compose.yaml`，放进空目录并进入该目录。这个文件已指定 GHCR 镜像版本，Docker 会自动选择 amd64 或 arm64，无需在服务器编译。
 
-已有 Nginx 可用 [Linux x86-64 发布包](docs/guide.zh-CN.md#使用-release-部署)。如需自行构建，请用 Git 获取源码。
+已有 Nginx 或不想安装 Docker，可选 [Linux amd64 或 arm64 独立部署包](docs/guide.zh-CN.md#使用-release-部署)。如需自行构建，请用 Git 获取源码。
 
 ```bash
 git clone https://github.com/Irreplaceable11/ephemeral-chat.git

@@ -56,14 +56,22 @@ bash verify-deployment.sh https://chat.example.org /path/to/web/SHA256SUMS
 
 ## 使用 Release 部署
 
-Linux x86-64 服务器推荐使用预编译包。包里已有中转程序和网页，无需安装 Node.js、npm、Rust 或 Cargo。以下示例由同机 Nginx 提供 HTTPS。
+Linux 独立部署包包含中转程序、编译好的网页和 Nginx 示例，无需 Docker、Node.js、npm、Rust 或 Cargo。以下示例由同机 Nginx 提供 HTTPS。
 
-**1. 下载并校验。** 从 [GitHub Releases](https://github.com/Irreplaceable11/ephemeral-chat/releases) 的同一版本下载 `ephemeral-chat-v…-linux-amd64.tar.gz` 和 `SHA256SUMS`，放在一个空目录里。不要选 GitHub 自动生成的 Source code。校验成功后解压到新目录。
+**1. 下载并校验。** 在服务器运行 `uname -m`。从 [GitHub Releases](https://github.com/Irreplaceable11/ephemeral-chat/releases) 下载对应架构的一个压缩包和同版本的 `SHA256SUMS`，放入空目录。跳过自动生成的 Source code。v0.6.0 起提供两种架构。
+
+| `uname -m` | 选择的文件（以 v0.6.0 为例） |
+| --- | --- |
+| `x86_64` | `ephemeral-chat-v0.6.0-linux-amd64.tar.gz` |
+| `aarch64` 或 `arm64` | `ephemeral-chat-v0.6.0-linux-arm64.tar.gz` |
+
+用 GNU `sha256sum` 校验已下载的包。`--ignore-missing` 跳过另一架构的缺失文件。请确认输出中有你下载的文件名和 `OK`。如果曾下载 v0.6.0 的旧清单，校验 arm64 前请重新下载。
 
 ```bash
-sha256sum -c SHA256SUMS && tar -xzf ephemeral-chat-v*-linux-amd64.tar.gz
-cd ephemeral-chat
-cp -n relay.env.example relay.env
+sha256sum --ignore-missing -c SHA256SUMS &&
+  tar -xzf ephemeral-chat-v*-linux-*.tar.gz &&
+  cd ephemeral-chat &&
+  cp -n relay.env.example relay.env
 ```
 
 **2. 编辑一次，按文件启动。** 打开 `relay.env`，取消 `TRUSTED_PROXY=127.0.0.1` 前的注释，按实际出站带宽调整 `PUBLIC_BANDWIDTH_MBPS`（示例为 5）。同机 Nginx 示例默认从请求校验域名，保留 `FRONTEND_ORIGIN` 的注释即可。以后每次在解压目录运行同一条命令。

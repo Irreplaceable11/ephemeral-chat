@@ -24,7 +24,7 @@ Use a Linux host with Docker and Compose v2. Point a domain directly at the host
 
 **1. Choose a deployment file.** Download the standalone `compose.yaml` from your chosen [GitHub release](https://github.com/Irreplaceable11/ephemeral-chat/releases) into an empty directory and enter it. The file pins a GHCR image version. Docker selects amd64 or arm64 automatically. The server needs no compiler.
 
-Already running Nginx? Use the [Linux x86-64 package](docs/guide.md#deploy-a-release). For a source build, clone the repository.
+Already running Nginx or prefer to skip Docker? Use a [standalone Linux amd64 or arm64 package](docs/guide.md#deploy-a-release). For a source build, clone the repository.
 
 ```bash
 git clone https://github.com/Irreplaceable11/ephemeral-chat.git

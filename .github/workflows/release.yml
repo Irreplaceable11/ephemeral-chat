@@ -1,5 +1,7 @@
 name: Release
 on:
+  # Build and verify the current version without publishing anything.
+  workflow_dispatch:
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
@@ -7,13 +9,12 @@ on:
 permissions:
   contents: read
 
-env:
-  TAG: ${{ github.ref_name }}
-
 jobs:
   build:
-    if: github.event.created && !github.event.deleted
+    if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
     runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
@@ -22,7 +23,12 @@ jobs:
         with:
           node-version: 24
       - name: Extract release notes
-        run: node .github/release-notes.mjs "$TAG" > release-notes.md
+        id: version
+        run: |
+          tag="v$(node -p "require('./web/package.json').version")"
+          if [[ $GITHUB_EVENT_NAME == push ]]; then test "$GITHUB_REF_NAME" = "$tag"; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          node .github/release-notes.mjs "$tag" > release-notes.md
       - name: Build crypto from source
         run: |
           rustup target add wasm32-unknown-unknown
@@ -33,54 +39,18 @@ jobs:
       - name: Test and build web
         run: |
           bash check.sh
-      - name: Build Linux x86-64 relay
-        run: cargo build --locked --release --manifest-path server/Cargo.toml
-      - name: Package and verify
-        run: |
-          set -euo pipefail
-          archive="ephemeral-chat-$TAG-linux-amd64.tar.gz"
-          mkdir -p staging/ephemeral-chat release
-          install -m755 server/target/release/ephemeral-relay staging/ephemeral-chat/
-          cp -R web/dist staging/ephemeral-chat/web
-          cp server/relay.env.example server/nginx.conf.example staging/ephemeral-chat/
-          cp README.md README.zh-CN.md SECURITY.md CHANGELOG.md verify-deployment.sh staging/ephemeral-chat/
-          mkdir staging/ephemeral-chat/docs
-          cp -R docs/guide*.md docs/screenshots staging/ephemeral-chat/docs/
-          # Keep source-only references usable in the binary archive.
-          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
-          sed -Ei "s@\]\(\.\./(web/|server/|check\.sh)@]($repo/\1@g; s@\]\(([^)]*-v2\.2\.md)\)@]($repo/docs/\1)@g" \
-            staging/ephemeral-chat/docs/guide*.md
-          install -Dm644 crypto/README.md staging/ephemeral-chat/crypto/README.md
-          cp release-notes.md release/
-          tar -C staging -czf "release/$archive" ephemeral-chat
-          cd release
-          sha256sum "$archive" > SHA256SUMS
-          sha256sum -c SHA256SUMS
-          mkdir unpacked
-          tar -xzf "$archive" -C unpacked
-          test -x unpacked/ephemeral-chat/ephemeral-relay
-          test -s unpacked/ephemeral-chat/nginx.conf.example
-          test -s unpacked/ephemeral-chat/relay.env.example
-          (cd unpacked/ephemeral-chat/web && sha256sum -c SHA256SUMS)
-          cd unpacked/ephemeral-chat
-          cp relay.env.example relay.env
-          printf '\nRELAY_ADDR=127.0.0.1:18787\nMAX_FILE_MIB=7\n' >> relay.env
-          ./ephemeral-relay --config relay.env &
-          relay_pid=$!
-          trap 'kill "$relay_pid" 2>/dev/null || true' EXIT
-          curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:18787/v1/limits |
-            jq -e '.fileMiB == 7'
+      - name: Share the verified frontend between architectures
+        run: tar -cf frontend.tar -C web/dist .
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: linux-amd64
+          name: common
           path: |
-            release/*.tar.gz
-            release/SHA256SUMS
-            release/release-notes.md
+            frontend.tar
+            release-notes.md
           if-no-files-found: error
           retention-days: 3
 
-  image:
+  package:
     needs: build
     strategy:
       matrix:
@@ -92,39 +62,43 @@ jobs:
     runs-on: ${{ matrix.runner }}
     env:
       ARCH: ${{ matrix.arch }}
+      TAG: ${{ needs.build.outputs.tag }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: linux-amd64
-          path: release
-      - name: Reuse verified frontend and build native image
+          name: common
+      - name: Build and verify native Linux archive
         run: |
           set -euo pipefail
-          (cd release && sha256sum -c SHA256SUMS)
-          tar -xzf "release/ephemeral-chat-$TAG-linux-amd64.tar.gz" ephemeral-chat/web ephemeral-chat/ephemeral-relay
-          (cd ephemeral-chat/web && sha256sum -c SHA256SUMS)
-          if [[ $ARCH == arm64 ]]; then
-            cargo build --locked --release --manifest-path server/Cargo.toml
-            install -m755 server/target/release/ephemeral-relay ephemeral-chat/
-          fi
+          test "$(dpkg --print-architecture)" = "$ARCH"
+          mkdir -p web/dist
+          tar -xf frontend.tar -C web/dist
+          cargo build --locked --release --manifest-path server/Cargo.toml
+          bash .github/package-linux.sh
+      - name: Build and verify image from the unpacked archive
+        run: |
+          set -euo pipefail
           docker buildx build --load --provenance=false --build-context artifacts=./ephemeral-chat \
             --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "pianyu:$ARCH" .
           test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "pianyu:$ARCH")" = "linux/$ARCH"
           bash .github/test-compose.sh "pianyu:$ARCH" ephemeral-chat/web/SHA256SUMS
-          docker save "pianyu:$ARCH" | gzip > "image-$ARCH.tar.gz"
+          docker save "pianyu:$ARCH" | gzip > "release/image-$ARCH.tar.gz"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: image-${{ matrix.arch }}
-          path: image-${{ matrix.arch }}.tar.gz
+          name: linux-${{ matrix.arch }}
+          path: release/
           if-no-files-found: error
           retention-days: 3
 
   publish:
-    needs: image
+    if: github.event_name == 'push'
+    needs: [build, package]
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -135,11 +109,11 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          name: linux-amd64
+          name: common
           path: release
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
-          pattern: image-*
+          pattern: linux-*
           merge-multiple: true
           path: release
       - name: Publish verified assets
@@ -148,6 +122,7 @@ jobs:
         run: |
           set -euo pipefail
           cd release
+          cat SHA256SUMS-amd64 SHA256SUMS-arm64 > SHA256SUMS
           sha256sum -c SHA256SUMS
           image="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
           sed -e "s|^x-image:.*|x-image: \\&image $image|" -e '/^    build: /d' -e '/^    pull_policy: /d' \
@@ -162,4 +137,5 @@ jobs:
           docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$TAG" --notes-file release-notes.md \
-            "ephemeral-chat-$TAG-linux-amd64.tar.gz" SHA256SUMS compose.yaml
+            "ephemeral-chat-$TAG-linux-amd64.tar.gz" "ephemeral-chat-$TAG-linux-arm64.tar.gz" \
+            SHA256SUMS compose.yaml

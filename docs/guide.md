@@ -56,14 +56,22 @@ Join by scanning the QR code over a mobile network. Exchange text and check both
 
 ## Deploy a release
 
-For Linux x86-64, use the prebuilt package. It includes the relay executable and the compiled website. You can deploy it without Node.js, npm, Rust or Cargo. This example uses Nginx on the same host for HTTPS.
+Each standalone Linux package includes the relay executable, compiled website and an Nginx example. You can deploy it without Docker, Node.js, npm, Rust or Cargo. This example uses Nginx on the same host for HTTPS.
 
-**1. Download and verify.** Get `ephemeral-chat-v…-linux-amd64.tar.gz` and `SHA256SUMS` from the same [GitHub release](https://github.com/Irreplaceable11/ephemeral-chat/releases). Put both in an empty directory. Skip the automatically generated Source code archives. Extract into a fresh directory after verification.
+**1. Download and verify.** Run `uname -m` on the server. Download one matching archive and `SHA256SUMS` from the same [GitHub release](https://github.com/Irreplaceable11/ephemeral-chat/releases) into an empty directory. Skip the automatically generated Source code archives. Both architectures are available starting with v0.6.0.
+
+| `uname -m` | File to download (v0.6.0 example) |
+| --- | --- |
+| `x86_64` | `ephemeral-chat-v0.6.0-linux-amd64.tar.gz` |
+| `aarch64` or `arm64` | `ephemeral-chat-v0.6.0-linux-arm64.tar.gz` |
+
+GNU `sha256sum --ignore-missing` skips the other architecture. Check for your filename followed by `OK`. If you have the original v0.6.0 checksum file, download it again before verifying arm64.
 
 ```bash
-sha256sum -c SHA256SUMS && tar -xzf ephemeral-chat-v*-linux-amd64.tar.gz
-cd ephemeral-chat
-cp -n relay.env.example relay.env
+sha256sum --ignore-missing -c SHA256SUMS &&
+  tar -xzf ephemeral-chat-v*-linux-*.tar.gz &&
+  cd ephemeral-chat &&
+  cp -n relay.env.example relay.env
 ```
 
 **2. Configure once and start the relay.** In `relay.env`, uncomment `TRUSTED_PROXY=127.0.0.1` and set `PUBLIC_BANDWIDTH_MBPS` to your uplink speed (5 in the example). Leave `FRONTEND_ORIGIN` commented for automatic same-origin checks with this Nginx setup. Run this command from the extracted directory each time you start the relay.
