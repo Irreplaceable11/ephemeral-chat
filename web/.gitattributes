@@ -1,0 +1,4 @@
+# Keep Vite inputs identical when Git for Windows enables core.autocrlf.
+index.html text eol=lf
+src/** text=auto eol=lf
+*.wasm binary

@@ -43,7 +43,13 @@ jobs:
           install -m755 server/target/release/ephemeral-relay staging/ephemeral-chat/
           cp -R web/dist staging/ephemeral-chat/web
           cp server/relay.env.example server/nginx.conf.example staging/ephemeral-chat/
-          cp README.md README.zh-CN.md CHANGELOG.md verify-deployment.sh staging/ephemeral-chat/
+          cp README.md README.zh-CN.md SECURITY.md CHANGELOG.md verify-deployment.sh staging/ephemeral-chat/
+          mkdir staging/ephemeral-chat/docs
+          cp -R docs/guide*.md docs/screenshots staging/ephemeral-chat/docs/
+          # Keep source-only references usable in the binary archive.
+          repo="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA"
+          sed -Ei "s@\]\(\.\./(web/|server/|check\.sh)@]($repo/\1@g; s@\]\(([^)]*-v2\.2\.md)\)@]($repo/docs/\1)@g" \
+            staging/ephemeral-chat/docs/guide*.md
           install -Dm644 crypto/README.md staging/ephemeral-chat/crypto/README.md
           cp release-notes.md release/
           tar -C staging -czf "release/$archive" ephemeral-chat
@@ -74,21 +80,86 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  publish:
+  image:
     needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
     steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
         with:
           name: linux-amd64
+          path: release
+      - name: Reuse verified frontend and build native image
+        run: |
+          set -euo pipefail
+          (cd release && sha256sum -c SHA256SUMS)
+          tar -xzf "release/ephemeral-chat-$TAG-linux-amd64.tar.gz" ephemeral-chat/web ephemeral-chat/ephemeral-relay
+          (cd ephemeral-chat/web && sha256sum -c SHA256SUMS)
+          if [[ $ARCH == arm64 ]]; then
+            cargo build --locked --release --manifest-path server/Cargo.toml
+            install -m755 server/target/release/ephemeral-relay ephemeral-chat/
+          fi
+          docker buildx build --load --provenance=false --build-context artifacts=./ephemeral-chat \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "pianyu:$ARCH" .
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "pianyu:$ARCH")" = "linux/$ARCH"
+          bash .github/test-compose.sh "pianyu:$ARCH" ephemeral-chat/web/SHA256SUMS
+          docker save "pianyu:$ARCH" | gzip > "image-$ARCH.tar.gz"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: image-${{ matrix.arch }}
+          path: image-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          name: linux-amd64
+          path: release
+      - uses: actions/download-artifact@018cc2cf5baa6db3ef3c5f8a56943fffe632ef53 # v6
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: release
       - name: Publish verified assets
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          cd release
           sha256sum -c SHA256SUMS
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$TAG"
+          sed -e "s|^x-image:.*|x-image: \\&image $image|" -e '/^    build: /d' -e '/^    pull_policy: /d' \
+            ../compose.yaml > compose.yaml
+          test "$(DOMAIN=localhost docker compose config --images | sort -u)" = "$image"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for arch in amd64 arm64; do
+            docker load -i "image-$arch.tar.gz"
+            docker tag "pianyu:$arch" "$image-$arch"
+            docker push "$image-$arch"
+          done
+          docker buildx imagetools create -t "$image" "$image-amd64" "$image-arm64"
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$TAG" --notes-file release-notes.md \
-            "ephemeral-chat-$TAG-linux-amd64.tar.gz" SHA256SUMS
+            "ephemeral-chat-$TAG-linux-amd64.tar.gz" SHA256SUMS compose.yaml

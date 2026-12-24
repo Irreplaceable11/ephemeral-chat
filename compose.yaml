@@ -1,0 +1,37 @@
+x-image: &image ${PIANYU_IMAGE:-pianyu:local}
+
+services:
+  web:
+    image: *image
+    build: .
+    pull_policy: never
+    restart: unless-stopped
+    environment:
+      DOMAIN: ${DOMAIN:?Set DOMAIN to your public hostname in .env}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+  relay:
+    image: *image
+    pull_policy: never
+    restart: unless-stopped
+    network_mode: service:web
+    # Let docker-init forward SIGTERM to the relay during upgrades.
+    init: true
+    user: "65532:65532"
+    read_only: true
+    command: ["ephemeral-relay"]
+    environment:
+      RELAY_ADDR: 127.0.0.1:8787
+      TRUSTED_PROXY: 127.0.0.1
+      PUBLIC_BANDWIDTH_MBPS: ${PUBLIC_BANDWIDTH_MBPS:-5}
+      P2P_ENABLED: "false"
+      STUN_ENABLED: "false"
+
+volumes:
+  caddy_data:
+  caddy_config:

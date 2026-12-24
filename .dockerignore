@@ -1,0 +1,11 @@
+**
+!Caddyfile
+!server/Cargo.toml
+!server/Cargo.lock
+!server/src/**
+!web/package*.json
+!web/index.html
+!web/integrity.mjs
+!web/tsconfig.json
+!web/vite.config.ts
+!web/src/**
